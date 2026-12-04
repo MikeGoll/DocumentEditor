@@ -1,4 +1,5 @@
 import '../chat/chat_message.dart';
+import '../comments/document_comment.dart';
 import '../config/agent_config_controller.dart';
 import '../config/llm_provider.dart';
 import '../documents/document_state.dart';
@@ -12,6 +13,9 @@ typedef LlmClientFactory = LlmClient Function({
   required LlmProvider provider,
   required String? apiKey,
 });
+
+/// Supplies the comments open on the current document, oldest first.
+typedef CommentsProvider = List<DocumentComment> Function();
 
 /// Connects the chat to the active LLM provider.
 ///
@@ -32,7 +36,7 @@ class AgentService {
     LlmClientFactory clientFactory = createLlmClient,
     int maxHistoryMessages = 20,
     int maxDocumentChars = 24000,
-    List<String> Function()? commentsProvider,
+    CommentsProvider? commentsProvider,
     ToolRegistry? tools,
     SupportingFiles? supportingFiles,
     this.maxToolRounds = 10,
@@ -50,7 +54,7 @@ class AgentService {
   final LlmClientFactory _clientFactory;
   final int _maxHistoryMessages;
   final int _maxDocumentChars;
-  final List<String> Function()? _commentsProvider;
+  final CommentsProvider? _commentsProvider;
   final ToolRegistry _tools;
   final SupportingFiles? _supportingFiles;
 

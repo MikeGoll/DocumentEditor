@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../documents/document_state.dart';
+import 'comment_anchor.dart';
 import 'comment_store.dart';
 import 'document_comment.dart';
 
@@ -59,6 +60,12 @@ class CommentController extends ChangeNotifier {
 
   /// Whether the current document has at least one comment.
   bool get hasComments => _comments.isNotEmpty;
+
+  /// The current text of the document these comments are anchored to.
+  ///
+  /// Comments store character offsets into this text; resolving them against
+  /// it (see [CommentAnchor.resolve]) yields the text a comment covers.
+  String get documentText => _document.quill.document.toPlainText();
 
   /// The comment with [id], or null when no comment has that identifier.
   DocumentComment? commentById(String id) {

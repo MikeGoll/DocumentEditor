@@ -61,9 +61,9 @@ class _DocumentEditorAppState extends State<DocumentEditorApp> {
     config: _config,
     document: _document,
     supportingFiles: _supportingFiles,
-    commentsProvider: () => [
-      for (final comment in _comments.comments) '[#${comment.id}] ${comment.text}',
-    ],
+    // The prompt builder quotes each comment together with the document text
+    // it is anchored to, so the raw comments are all it needs.
+    commentsProvider: () => _comments.comments,
     tools: ToolRegistry([
       ReadDocumentTool(_document),
       WriteDocumentTool(_suggestions),

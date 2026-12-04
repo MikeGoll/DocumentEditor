@@ -65,8 +65,22 @@ void main() {
     expect(execution.result.isError, isTrue);
     expect(execution.result.content, contains('No comment with id "x"'));
     expect(execution.result.content, contains('#$id'));
+    // The open comments are listed with the text each one covers, so the
+    // agent can pick the right id without reading the document again.
+    expect(execution.result.content, contains('#$id on "Body"'));
     expect(execution.summary, 'Comment not found');
     expect(comments.comments, hasLength(1));
+  });
+
+  test('names the text the resolved comment was anchored to', () async {
+    final id = comments.comments.single.id;
+
+    final execution =
+        await registry.execute(call('resolve_comment', {'comment_id': id}));
+
+    expect(execution.result.isError, isFalse);
+    expect(execution.result.content, contains('comment "$id" on "Body"'));
+    expect(execution.result.content, contains('"Rewrite this."'));
   });
 
   test('rejects missing arguments', () async {

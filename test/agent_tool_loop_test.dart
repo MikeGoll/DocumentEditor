@@ -294,9 +294,7 @@ void main() {
     await AgentService(
       config: config,
       document: document,
-      commentsProvider: () => [
-        for (final c in comments.comments) '[#${c.id}] ${c.text}',
-      ],
+      commentsProvider: () => comments.comments,
       clientFactory: ({required LlmProvider provider, required String? apiKey}) =>
           client,
       tools: ToolRegistry([
@@ -312,9 +310,13 @@ void main() {
     );
 
     expect(errors, isEmpty);
-    // The prompt lists the comment with its id and explains resolution.
+    // The prompt lists the comment with its id, the text it is anchored to
+    // ("colour", characters 4-10 of "The colour is red.\n") and how to
+    // resolve it.
     expect(client.systemPrompts.first,
-        contains('[#$commentId] Fix the spelling'));
+        contains('[#$commentId] "Fix the spelling"'));
+    expect(client.systemPrompts.first,
+        contains('Anchored text (characters 4\u201310, line 1): "colour"'));
     expect(client.systemPrompts.first, contains('resolve_comment'));
     // The comment is deleted, and the edit waits as an inline suggestion.
     expect(comments.hasComments, isFalse);

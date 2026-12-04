@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:document_editor/src/chat/chat_message.dart';
+import 'package:document_editor/src/comments/document_comment.dart';
 import 'package:document_editor/src/config/agent_config.dart';
 import 'package:document_editor/src/config/agent_config_controller.dart';
 import 'package:document_editor/src/config/config_store.dart';
@@ -139,7 +140,9 @@ void main() {
       document: document,
       clientFactory: ({required LlmProvider provider, required String? apiKey}) =>
           client,
-      commentsProvider: () => const ['Shorten the intro'],
+      commentsProvider: () => [
+        DocumentComment.create(start: 0, end: 3, text: 'Shorten the intro'),
+      ],
     );
 
     await service.respond(
@@ -148,7 +151,47 @@ void main() {
       onError: (_) {},
     );
 
-    expect(client.capturedSystemPrompt, contains('- Shorten the intro'));
+    expect(client.capturedSystemPrompt, contains('Shorten the intro'));
+  });
+
+  test('system prompt quotes the text a comment is anchored to', () async {
+    await addProvider();
+    final file = File('${tempDir.path}/sample.txt')
+      ..writeAsStringSync('The sky is blue. The grass is green.');
+    await document.openFile(file.path);
+    final text = document.quill.document.toPlainText();
+    final start = text.indexOf('grass');
+    service = AgentService(
+      config: config,
+      document: document,
+      clientFactory: ({required LlmProvider provider, required String? apiKey}) =>
+          client,
+      commentsProvider: () => [
+        DocumentComment.create(
+          id: 'c1',
+          start: start,
+          end: start + 'grass'.length,
+          text: 'Is the grass really green?',
+        ),
+      ],
+    );
+
+    await service.respond(
+      history: [ChatMessage.create(role: ChatRole.user, text: 'Q')],
+      onChunk: (_) {},
+      onError: (_) {},
+    );
+
+    final prompt = client.capturedSystemPrompt!;
+    expect(prompt, contains('[#c1]'));
+    expect(
+      prompt,
+      contains(
+        'Anchored text (characters $start\u2013${start + 5}, line 1): "grass"',
+      ),
+    );
+    expect(prompt, contains('Before: "The sky is blue. The"'));
+    expect(prompt, contains('After: "is green."'));
   });
 
   test('sends only the most recent history messages', () async {
