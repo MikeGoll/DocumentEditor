@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:document_editor/src/documents/adapters/document_adapter.dart';
 import 'package:document_editor/src/documents/document_format.dart';
 import 'package:document_editor/src/documents/document_state.dart';
+import 'package:document_editor/src/documents/edit_suggestions.dart';
 import 'package:document_editor/src/documents/table.dart';
 import 'package:document_editor/src/llm/llm_client.dart';
 import 'package:document_editor/src/tools/document_tools.dart';
@@ -18,21 +19,24 @@ LlmToolCall call(String name, Map<String, dynamic> arguments) =>
 void main() {
   late Directory tempDir;
   late DocumentState document;
+  late EditSuggestionController suggestions;
   late SupportingFiles files;
   late ToolRegistry registry;
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('agent_tools_test');
     document = DocumentState();
+    suggestions = EditSuggestionController(document);
     files = SupportingFiles();
     registry = ToolRegistry([
       ReadDocumentTool(document, maxChars: 20),
-      WriteDocumentTool(document),
+      WriteDocumentTool(suggestions),
       ReadSupportingFileTool(files, maxChars: 1000),
     ]);
   });
 
   tearDown(() async {
+    suggestions.dispose();
     document.dispose();
     files.dispose();
     await tempDir.delete(recursive: true);
@@ -113,7 +117,7 @@ void main() {
   });
 
   group('write_document', () {
-    test('applies edits to the live document', () async {
+    test('proposes edits as inline suggestions', () async {
       await document.openFile(writeFile('doc.txt', 'Hello world\n').path);
 
       final execution = await registry.execute(call('write_document', const {
@@ -124,10 +128,13 @@ void main() {
       }));
 
       expect(execution.result.isError, isFalse);
-      expect(execution.result.content, contains('Applied 2 edits'));
-      expect(execution.summary, 'Edited the document (2 changes)');
-      expect(document.quill.document.toPlainText(), 'Hello there\nBye\n');
-      // Edits stay in memory; the user decides when to save.
+      expect(execution.result.content, contains('Proposed 2 edits'));
+      expect(execution.summary, 'Proposed edits (2)');
+      expect(suggestions.suggestions, hasLength(2));
+      // Both the original and the proposal are in the document until the
+      // user accepts or denies; the original is marked for strikethrough.
+      expect(document.quill.document.toPlainText(), 'Hello worldthere\nBye\n');
+      // Nothing is saved: the user decides when to write the file.
       expect(File('${tempDir.path}/doc.txt').readAsStringSync(), 'Hello world\n');
     });
 
@@ -144,6 +151,7 @@ void main() {
       expect(execution.result.content, contains('read_document'));
       expect(execution.summary, 'Document edit failed');
       expect(document.quill.document.toPlainText(), 'Hello\n');
+      expect(suggestions.hasSuggestions, isFalse);
     });
   });
 

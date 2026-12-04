@@ -1,4 +1,5 @@
 import '../documents/document_state.dart';
+import '../documents/edit_suggestions.dart';
 import '../llm/llm_client.dart';
 import 'tool_registry.dart';
 
@@ -51,29 +52,34 @@ class ReadDocumentTool extends AgentTool {
   }
 }
 
-/// Lets the agent edit the open document.
+/// Lets the agent propose edits to the open document.
 ///
-/// Edits are applied immediately to the live editor (the user watches them
-/// appear) as a single undoable step. See [DocumentState.applyTextEdits]
-/// for how concurrent user edits are handled.
+/// Proposals appear inline in the live editor as suggestions: the replaced
+/// text is kept with a strikethrough next to the proposed text, each with
+/// Accept/Deny controls the user works through. See
+/// [EditSuggestionController.proposeEdits] for how concurrent user edits
+/// are handled.
 class WriteDocumentTool extends AgentTool {
-  WriteDocumentTool(this._document);
+  WriteDocumentTool(this._suggestions);
 
-  final DocumentState _document;
+  final EditSuggestionController _suggestions;
 
   @override
   LlmTool get definition => const LlmTool(
         name: 'write_document',
         description:
-            'Edits the open document. Each edit replaces old_text, which must '
-            'match exactly one place in the current document (including '
-            'whitespace and line breaks), with new_text. Use an empty old_text '
-            'to append new_text to the end of the document. All edits in one '
-            'call are applied together as a single undoable change; if any '
-            'edit cannot be applied, none are. Text is inserted as plain text '
+            'Proposes edits to the open document. Each edit replaces old_text, '
+            'which must match exactly one place in the current document '
+            '(including whitespace and line breaks), with new_text. Use an '
+            'empty old_text to append new_text to the end of the document. '
+            'Proposals appear inline in the user\u0027s editor as suggestions: '
+            'the replaced text is shown struck through next to your '
+            'replacement, with Accept and Deny buttons. The user decides '
+            'which suggestions to keep; nothing is saved to disk. All '
+            'proposals in one call are inserted together; if any edit cannot '
+            'be located, none are proposed. Text is inserted as plain text '
             'and keeps the formatting of the text it replaces; Markdown or '
-            'other markup is not interpreted. The changes appear in the '
-            "user's editor immediately but are not saved to disk.",
+            'other markup is not interpreted.',
         parameters: {
           'type': 'object',
           'properties': {
@@ -121,23 +127,24 @@ class WriteDocumentTool extends AgentTool {
     }
 
     try {
-      final applied = _document.applyTextEdits(edits);
-      if (applied == 0) {
+      final proposed = _suggestions.proposeEdits(edits);
+      if (proposed == 0) {
         return const ToolOutcome(
           content: 'No changes: the new text matches the existing text.',
           summary: 'Proposed edits made no changes',
         );
       }
       return ToolOutcome(
-        content: 'Applied $applied edit${applied == 1 ? '' : 's'}. The user '
-            'can see the changes and undo them.',
-        summary: applied == 1
-            ? 'Edited the document'
-            : 'Edited the document ($applied changes)',
+        content: 'Proposed $proposed edit${proposed == 1 ? '' : 's'}. They '
+            'appear inline in the user\u0027s editor as suggestions with '
+            'Accept and Deny buttons; the user decides which to keep.',
+        summary: proposed == 1
+            ? 'Proposed an edit'
+            : 'Proposed edits ($proposed)',
       );
     } on DocumentEditException catch (error) {
       return ToolOutcome.error(
-        '${error.message} No edits were applied. Call read_document to get '
+        '${error.message} No edits were proposed. Call read_document to get '
         'the current content, then retry.',
         summary: 'Document edit failed',
       );

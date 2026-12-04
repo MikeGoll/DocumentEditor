@@ -62,7 +62,8 @@ String buildAgentSystemPrompt({
       ..writeln('## Comments on the document')
       ..writeln(
         'The user has left the following comments on the document. Take '
-        'them into account when answering questions about it:',
+        'them into account when answering questions about it. Each comment '
+        'may start with its id in brackets, e.g. [#comment-1]:',
       );
     for (final comment in openComments) {
       buffer.writeln('- ${comment.trim()}');
@@ -101,8 +102,19 @@ void _writeToolGuidance(
     buffer.writeln(
       'When the user asks you to change the document, make the change with '
       'write_document instead of pasting revised text into the chat, then '
-      'briefly say what you changed. The user sees your edits live and can '
-      'undo them.',
+      'briefly say what you suggested. Your edits appear in the document as '
+      'inline suggestions: the replaced text is struck through next to your '
+      'replacement, with Accept and Deny buttons. The user decides which '
+      'suggestions to keep, so describe them as proposals, not as finished '
+      'changes.',
+    );
+  }
+  if (names.contains('resolve_comment')) {
+    buffer.writeln(
+      'Comments below are labelled with their id, e.g. [#comment-1]. When '
+      'the user asks you to resolve a comment — or once you have addressed '
+      'one and the user confirms — call resolve_comment with its id. '
+      'Resolving deletes the comment from the document.',
     );
   }
   if (names.contains('read_document')) {

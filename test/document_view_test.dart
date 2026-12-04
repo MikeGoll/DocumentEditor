@@ -187,4 +187,38 @@ void main() {
         reason: 'Ctrl+S should save the document');
     expect(File(path).readAsStringSync(), 'beforeafter\n');
   });
+
+  testWidgets('Cmd+S saves the document (macOS shortcut variant)',
+      (tester) async {
+    final path = writeTemp('shortcut_mac.txt', 'before\n');
+    await pumpApp(tester);
+    await tester.runAsync(() => state.openFile(path));
+    await tester.pump();
+
+    state.quill.replaceText(
+      state.quill.document.length - 1,
+      0,
+      'after',
+      const TextSelection.collapsed(offset: 11),
+    );
+    await tester.pump();
+    expect(state.dirty, isTrue);
+
+    // On macOS the same binding fires with Cmd (meta) instead of Ctrl.
+    await tester.runAsync(() async {
+      await tester.tap(find.byType(QuillEditor));
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+      await tester.pump();
+      for (var i = 0; i < 200 && state.dirty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+
+    expect(state.dirty, isFalse,
+        reason: 'Cmd+S should save the document on macOS');
+    expect(File(path).readAsStringSync(), 'beforeafter\n');
+  });
 }

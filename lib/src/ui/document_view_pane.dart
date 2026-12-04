@@ -12,6 +12,8 @@ import 'package:document_editor/src/comments/document_comment.dart';
 import 'package:document_editor/src/documents/adapters/document_adapter.dart';
 import 'package:document_editor/src/documents/document_format.dart';
 import 'package:document_editor/src/documents/document_state.dart';
+import 'package:document_editor/src/documents/edit_suggestions.dart';
+import 'package:document_editor/src/ui/ai_edit_controls.dart';
 import 'package:document_editor/src/ui/comment_overlay.dart';
 import 'package:document_editor/src/ui/pane_placeholder.dart';
 import 'package:document_editor/src/ui/settings/settings_screen.dart';
@@ -43,6 +45,64 @@ class DocumentScope extends InheritedWidget {
       document != oldWidget.document;
 }
 
+/// Exposes the [CommentController] to the widget subtree.
+///
+/// The app normally owns the controller (so the agent tools can resolve
+/// comments); when no scope is present — e.g. in isolated widget tests —
+/// [DocumentViewPane] creates and owns its own.
+class CommentScope extends InheritedWidget {
+  const CommentScope({super.key, required this.comments, required super.child});
+
+  final CommentController comments;
+
+  static CommentController of(BuildContext context) =>
+      (context
+                  .getElementForInheritedWidgetOfExactType<CommentScope>()
+                  ?.widget as CommentScope)
+          .comments;
+
+  static CommentController? maybeOf(BuildContext context) {
+    final scope = context
+        .getElementForInheritedWidgetOfExactType<CommentScope>()
+        ?.widget;
+    return scope is CommentScope ? scope.comments : null;
+  }
+
+  @override
+  bool updateShouldNotify(CommentScope oldWidget) => comments != oldWidget.comments;
+}
+
+/// Exposes the [EditSuggestionController] to the widget subtree.
+///
+/// See [CommentScope] for the ownership fallback.
+class EditSuggestionScope extends InheritedWidget {
+  const EditSuggestionScope({
+    super.key,
+    required this.suggestions,
+    required super.child,
+  });
+
+  final EditSuggestionController suggestions;
+
+  static EditSuggestionController of(BuildContext context) =>
+      (context
+                  .getElementForInheritedWidgetOfExactType<
+                      EditSuggestionScope>()
+                  ?.widget as EditSuggestionScope)
+          .suggestions;
+
+  static EditSuggestionController? maybeOf(BuildContext context) {
+    final scope = context
+        .getElementForInheritedWidgetOfExactType<EditSuggestionScope>()
+        ?.widget;
+    return scope is EditSuggestionScope ? scope.suggestions : null;
+  }
+
+  @override
+  bool updateShouldNotify(EditSuggestionScope oldWidget) =>
+      suggestions != oldWidget.suggestions;
+}
+
 /// The document viewer pane: an editing toolbar plus the text editor.
 ///
 /// Hosts a [QuillEditor] bound to the [DocumentState]. When no file is
@@ -56,8 +116,14 @@ class DocumentViewPane extends StatefulWidget {
 
 class _DocumentViewPaneState extends State<DocumentViewPane> {
   late final DocumentState _doc = DocumentScope.of(context);
-  late final CommentController _comments =
-      CommentController(document: _doc);
+
+  /// Shared with the agent tools when provided by the app; otherwise this
+  /// pane owns them (isolated widget tests).
+  late final CommentController _comments;
+  late final EditSuggestionController _suggestions;
+  bool _ownsComments = false;
+  bool _ownsSuggestions = false;
+
   final GlobalKey<EditorState> _editorKey = GlobalKey<EditorState>();
   final FocusNode _editorFocus = FocusNode();
   final ScrollController _editorScroll = ScrollController();
@@ -70,6 +136,20 @@ class _DocumentViewPaneState extends State<DocumentViewPane> {
   void initState() {
     super.initState();
     _lastPath = _doc.filePath;
+    final scopedComments = CommentScope.maybeOf(context);
+    if (scopedComments != null) {
+      _comments = scopedComments;
+    } else {
+      _comments = CommentController(document: _doc);
+      _ownsComments = true;
+    }
+    final scopedSuggestions = EditSuggestionScope.maybeOf(context);
+    if (scopedSuggestions != null) {
+      _suggestions = scopedSuggestions;
+    } else {
+      _suggestions = EditSuggestionController(_doc);
+      _ownsSuggestions = true;
+    }
     _doc.addListener(_handleDocumentChange);
   }
 
@@ -78,7 +158,8 @@ class _DocumentViewPaneState extends State<DocumentViewPane> {
     _doc.removeListener(_handleDocumentChange);
     _editorFocus.dispose();
     _editorScroll.dispose();
-    _comments.dispose();
+    if (_ownsComments) _comments.dispose();
+    if (_ownsSuggestions) _suggestions.dispose();
     super.dispose();
   }
 
@@ -173,6 +254,7 @@ class _DocumentViewPaneState extends State<DocumentViewPane> {
               editorFocus: _editorFocus,
               editorScroll: _editorScroll,
               comments: _comments,
+              suggestions: _suggestions,
               pendingComment: _pendingComment,
               onSubmitComment: _submitComment,
               onCancelComment: _cancelComment,
@@ -402,6 +484,7 @@ class _DocumentBody extends StatefulWidget {
     required this.editorFocus,
     required this.editorScroll,
     required this.comments,
+    required this.suggestions,
     this.pendingComment,
     required this.onSubmitComment,
     required this.onCancelComment,
@@ -414,6 +497,9 @@ class _DocumentBody extends StatefulWidget {
 
   /// Owns the comments of the open document.
   final CommentController comments;
+
+  /// Owns the pending AI edit suggestions of the open document.
+  final EditSuggestionController suggestions;
 
   /// Selection the composer is open for, or null when it is closed.
   final TextSelection? pendingComment;
@@ -449,11 +535,12 @@ class _DocumentBodyState extends State<_DocumentBody> {
       });
     }
 
-    // Rebuild when the document, the editor, the comment set or the scroll
-    // position changes: markers track anchors and scroll with the content.
+    // Rebuild when the document, the editor, the comments, the suggestions
+    // or the scroll position changes: markers track anchors and scroll
+    // with the content.
     return ListenableBuilder(
       listenable: Listenable.merge(
-          [doc, quill, widget.comments, widget.editorScroll]),
+          [doc, quill, widget.comments, widget.suggestions, widget.editorScroll]),
       builder: (context, _) {
         if (!doc.hasDocument) {
           return const PanePlaceholder(
@@ -476,11 +563,15 @@ class _DocumentBodyState extends State<_DocumentBody> {
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
                       embedBuilders: const [TableEmbedBuilder()],
                       editorKey: widget.editorKey,
+                      customStyleBuilder: (attribute) =>
+                          _suggestionStyle(attribute, Theme.of(context)),
                     ),
                   ),
                 ),
                 for (final comment in widget.comments.comments)
                   _buildMarker(comment, text, constraints),
+                for (final suggestion in widget.suggestions.suggestions)
+                  _buildSuggestionControls(suggestion, text, constraints),
                 if (widget.pendingComment != null)
                   _buildComposer(constraints),
               ],
@@ -507,6 +598,59 @@ class _DocumentBodyState extends State<_DocumentBody> {
         comment: comment,
         documentText: text,
         onDelete: () => widget.comments.deleteComment(comment.id),
+      ),
+    );
+  }
+
+  /// Styles for the AI suggestion marker attributes in the editor:
+  /// struck-through, dimmed original text and highlighted proposed text.
+  static TextStyle _suggestionStyle(Attribute attribute, ThemeData theme) {
+    switch (attribute.key) {
+      case kAiDeleteKey:
+        return TextStyle(
+          decoration: TextDecoration.lineThrough,
+          decorationColor: theme.colorScheme.error,
+          color: theme.colorScheme.onSurfaceVariant,
+        );
+      case kAiInsertKey:
+        return TextStyle(
+          backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.14),
+        );
+      default:
+        return const TextStyle();
+    }
+  }
+
+  Widget _buildSuggestionControls(AiEditSuggestion suggestion, String text,
+      BoxConstraints constraints) {
+    // Anchor the controls just past the proposed text; for appends that is
+    // the end of the inserted text, for replacements the end of the new
+    // wording. Clamped into the viewport like comment markers.
+    const controlsWidth = 76.0;
+    const controlsHeight = 30.0;
+    final anchorOffset = suggestion.newEnd > 0
+        ? suggestion.newEnd - 1
+        : suggestion.oldEnd - 1;
+    final rect = widget.rectForOffset(anchorOffset.clamp(0, max(0, text.length - 1)));
+    var left = (rect.right + 4)
+        .clamp(0.0, max(0.0, constraints.maxWidth - controlsWidth - 4))
+        .toDouble();
+    var top = (rect.top - 4)
+        .clamp(0.0, max(0.0, constraints.maxHeight - controlsHeight - 4))
+        .toDouble();
+    // Flip to the line above when the controls would cover the proposal.
+    if (suggestion.newStart >= suggestion.oldEnd &&
+        top + controlsHeight > rect.bottom) {
+      top = (rect.top - controlsHeight - 2)
+          .clamp(0.0, max(0.0, constraints.maxHeight - controlsHeight - 4))
+          .toDouble();
+    }
+    return Positioned(
+      left: left,
+      top: top,
+      child: AiEditControls(
+        onAccept: () => widget.suggestions.accept(suggestion.id),
+        onDeny: () => widget.suggestions.reject(suggestion.id),
       ),
     );
   }

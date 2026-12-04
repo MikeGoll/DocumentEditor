@@ -6,10 +6,13 @@ import 'package:document_editor/src/chat/chat_message.dart';
 import 'package:document_editor/src/config/agent_config_controller.dart';
 import 'package:document_editor/src/config/config_store.dart';
 import 'package:document_editor/src/config/credential_store.dart';
+import 'package:document_editor/src/comments/comment_controller.dart';
 import 'package:document_editor/src/config/llm_provider.dart';
 import 'package:document_editor/src/documents/document_state.dart';
+import 'package:document_editor/src/documents/edit_suggestions.dart';
 import 'package:document_editor/src/llm/agent_service.dart';
 import 'package:document_editor/src/llm/llm_client.dart';
+import 'package:document_editor/src/tools/comment_tools.dart';
 import 'package:document_editor/src/tools/document_tools.dart';
 import 'package:document_editor/src/tools/supporting_files.dart';
 import 'package:document_editor/src/tools/tool_registry.dart';
@@ -59,6 +62,7 @@ void main() {
   late Directory tempDir;
   late AgentConfigController config;
   late DocumentState document;
+  late EditSuggestionController suggestions;
   late SupportingFiles files;
 
   setUp(() async {
@@ -77,10 +81,12 @@ void main() {
     );
     await config.whenIdle;
     document = DocumentState();
+    suggestions = EditSuggestionController(document);
     files = SupportingFiles();
   });
 
   tearDown(() async {
+    suggestions.dispose();
     document.dispose();
     files.dispose();
     config.dispose();
@@ -102,7 +108,7 @@ void main() {
             client,
         tools: ToolRegistry([
           ReadDocumentTool(document),
-          WriteDocumentTool(document),
+          WriteDocumentTool(suggestions),
           ReadSupportingFileTool(files),
         ]),
       );
@@ -136,7 +142,10 @@ void main() {
 
     expect(errors, isEmpty);
     expect(chunks, ['Fixing. ', 'Done.']);
-    expect(activity, ['Edited the document']);
+    expect(activity, ['Proposed an edit']);
+    // The proposal sits inline next to the original until the user decides.
+    expect(document.quill.document.toPlainText(), 'The colourcolor is red.\n');
+    suggestions.accept(suggestions.suggestions.single.id);
     expect(document.quill.document.toPlainText(), 'The color is red.\n');
 
     // The tools were offered, with the guidance in the system prompt.
@@ -156,7 +165,8 @@ void main() {
     expect(result.callId, 'c1');
     expect(result.isError, isFalse);
     // The refreshed system prompt shows the edited document.
-    expect(client.systemPrompts[1], contains('The color is red.'));
+    // The refreshed system prompt shows the document with the proposal.
+    expect(client.systemPrompts[1], contains('The colourcolor is red.'));
   });
 
   test('user edits during processing are preserved and edits still land',
@@ -190,6 +200,11 @@ void main() {
     );
 
     expect(errors, isEmpty);
+    // The proposal was anchored by content and still lands next to the
+    // original; accepting applies it.
+    expect(document.quill.document.toPlainText(),
+        'Rewritten intro.\nTarget.Agent text.\n');
+    suggestions.accept(suggestions.suggestions.single.id);
     expect(document.quill.document.toPlainText(),
         'Rewritten intro.\nAgent text.\n');
   });
@@ -223,7 +238,9 @@ void main() {
     );
 
     expect(client.requests[1].last.toolResults.single.isError, isTrue);
-    expect(activity, ['Document edit failed', 'Edited the document']);
+    expect(activity, ['Document edit failed', 'Proposed an edit']);
+    expect(document.quill.document.toPlainText(), 'HelloHi\n');
+    suggestions.accept(suggestions.suggestions.single.id);
     expect(document.quill.document.toPlainText(), 'Hi\n');
   });
 
@@ -246,6 +263,70 @@ void main() {
     expect(client.systemPrompts.first, contains('- notes.md'));
     final result = client.requests[1].last.toolResults.single;
     expect(result.content, contains('Budget is 42.'));
+  });
+
+  test('end to end: agent proposes an edit and resolves a comment',
+      () async {
+    await openDocument('The colour is red.\n');
+    final comments = CommentController(
+      document: document,
+      fallbackDirectory: tempDir.path,
+    );
+    addTearDown(comments.dispose);
+    await comments.addComment(start: 4, end: 10, text: 'Fix the spelling');
+    final commentId = comments.comments.single.id;
+
+    final client = _ScriptedClient([
+      [
+        const LlmTextEvent('On it. '),
+        toolCall('w', 'write_document', {
+          'edits': [
+            {'old_text': 'colour', 'new_text': 'color'},
+          ],
+        }),
+        toolCall('r', 'resolve_comment', {'comment_id': commentId}),
+      ],
+      [const LlmTextEvent('Done.')],
+    ]);
+
+    final activity = <String>[];
+    final errors = <String>[];
+    await AgentService(
+      config: config,
+      document: document,
+      commentsProvider: () => [
+        for (final c in comments.comments) '[#${c.id}] ${c.text}',
+      ],
+      clientFactory: ({required LlmProvider provider, required String? apiKey}) =>
+          client,
+      tools: ToolRegistry([
+        ReadDocumentTool(document),
+        WriteDocumentTool(suggestions),
+        ResolveCommentTool(comments),
+      ]),
+    ).respond(
+      history: question,
+      onChunk: (_) {},
+      onError: errors.add,
+      onToolActivity: activity.add,
+    );
+
+    expect(errors, isEmpty);
+    // The prompt lists the comment with its id and explains resolution.
+    expect(client.systemPrompts.first,
+        contains('[#$commentId] Fix the spelling'));
+    expect(client.systemPrompts.first, contains('resolve_comment'));
+    // The comment is deleted, and the edit waits as an inline suggestion.
+    expect(comments.hasComments, isFalse);
+    expect(suggestions.suggestions, hasLength(1));
+    expect(document.quill.document.toPlainText(), 'The colourcolor is red.\n');
+    expect(activity, ['Proposed an edit', 'Resolved comment "$commentId"']);
+    // A resolved comment no longer appears in the refreshed prompt.
+    expect(client.systemPrompts[1], isNot(contains('Fix the spelling')));
+
+    // Accepting the suggestion applies it.
+    suggestions.accept(suggestions.suggestions.single.id);
+    expect(document.quill.document.toPlainText(), 'The color is red.\n');
   });
 
   test('stops after the maximum number of tool rounds', () async {
@@ -343,10 +424,12 @@ void main() {
         [
           (ChatRole.user, 'Finalize'),
           (ChatRole.agent, 'Let me edit.'),
-          (ChatRole.tool, 'Edited the document'),
+          (ChatRole.tool, 'Proposed an edit'),
           (ChatRole.agent, 'Updated the draft.'),
         ],
       );
+      expect(document.quill.document.toPlainText(), 'DraftFinal\n');
+      suggestions.accept(suggestions.suggestions.single.id);
       expect(document.quill.document.toPlainText(), 'Final\n');
 
       // Tool entries persist with the rest of the conversation.

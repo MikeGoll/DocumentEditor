@@ -4,8 +4,11 @@ import 'package:document_editor/src/chat/chat_history_store.dart';
 import 'package:document_editor/src/config/agent_config_controller.dart';
 import 'package:document_editor/src/config/config_store.dart';
 import 'package:document_editor/src/config/credential_store.dart';
+import 'package:document_editor/src/comments/comment_controller.dart';
 import 'package:document_editor/src/documents/document_state.dart';
+import 'package:document_editor/src/documents/edit_suggestions.dart';
 import 'package:document_editor/src/llm/agent_service.dart';
+import 'package:document_editor/src/tools/comment_tools.dart';
 import 'package:document_editor/src/tools/document_tools.dart';
 import 'package:document_editor/src/tools/supporting_files.dart';
 import 'package:document_editor/src/tools/tool_registry.dart';
@@ -52,14 +55,20 @@ class _DocumentEditorAppState extends State<DocumentEditorApp> {
     ),
   );
   final SupportingFiles _supportingFiles = SupportingFiles();
+  late final EditSuggestionController _suggestions;
+  late final CommentController _comments;
   late final AgentService _agent = AgentService(
     config: _config,
     document: _document,
     supportingFiles: _supportingFiles,
+    commentsProvider: () => [
+      for (final comment in _comments.comments) '[#${comment.id}] ${comment.text}',
+    ],
     tools: ToolRegistry([
       ReadDocumentTool(_document),
-      WriteDocumentTool(_document),
+      WriteDocumentTool(_suggestions),
       ReadSupportingFileTool(_supportingFiles),
+      ResolveCommentTool(_comments),
     ]),
   );
   late final ChatController _chat = ChatController(
@@ -71,6 +80,8 @@ class _DocumentEditorAppState extends State<DocumentEditorApp> {
   @override
   void initState() {
     super.initState();
+    _suggestions = EditSuggestionController(_document);
+    _comments = CommentController(document: _document);
     // Keep the window title in sync with the open document.
     _document.addListener(() => setState(() {}));
   }
@@ -78,6 +89,8 @@ class _DocumentEditorAppState extends State<DocumentEditorApp> {
   @override
   void dispose() {
     _chat.dispose();
+    _comments.dispose();
+    _suggestions.dispose();
     _supportingFiles.dispose();
     _config.dispose();
     _document.dispose();
@@ -95,7 +108,16 @@ class _DocumentEditorAppState extends State<DocumentEditorApp> {
         config: _config,
         child: DocumentScope(
           document: _document,
-          child: MainLayout(chat: _chat, supportingFiles: _supportingFiles),
+          child: CommentScope(
+            comments: _comments,
+            child: EditSuggestionScope(
+              suggestions: _suggestions,
+              child: MainLayout(
+                chat: _chat,
+                supportingFiles: _supportingFiles,
+              ),
+            ),
+          ),
         ),
       ),
     );

@@ -245,8 +245,8 @@ class DocumentState extends ChangeNotifier {
       if (range.start > cursor) delta.retain(range.start - cursor);
       if (range.end > range.start) delta.delete(range.end - range.start);
       final attributes = range.end > range.start
-          ? _inlineAttributesAt(ops, range.start)
-          : (range.start > 0 ? _inlineAttributesAt(ops, range.start - 1) : null);
+          ? inlineAttributesAt(ops, range.start)
+          : (range.start > 0 ? inlineAttributesAt(ops, range.start - 1) : null);
       // Newlines carry block attributes in Quill; insert them unstyled.
       final pieces = range.insert.split('\n');
       for (final (i, piece) in pieces.indexed) {
@@ -269,7 +269,10 @@ class DocumentState extends ChangeNotifier {
   /// The inline attributes (bold, italic, ...) of the character at
   /// [offset], or null for a newline, an embed, or plain text. Links are
   /// not inherited.
-  static Map<String, dynamic>? _inlineAttributesAt(
+  ///
+  /// Shared with [EditSuggestionController], which inherits the same
+  /// formatting for proposed text.
+  static Map<String, dynamic>? inlineAttributesAt(
       List<Operation> ops, int offset) {
     var position = 0;
     for (final op in ops) {

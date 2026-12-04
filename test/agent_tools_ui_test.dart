@@ -5,6 +5,7 @@ import 'package:document_editor/src/chat/chat_controller.dart';
 import 'package:document_editor/src/chat/chat_history_store.dart';
 import 'package:document_editor/src/chat/chat_message.dart';
 import 'package:document_editor/src/documents/document_state.dart';
+import 'package:document_editor/src/documents/edit_suggestions.dart';
 import 'package:document_editor/src/llm/llm_client.dart';
 import 'package:document_editor/src/tools/document_tools.dart';
 import 'package:document_editor/src/tools/supporting_files.dart';
@@ -23,17 +24,20 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   late Directory tempDir;
   late DocumentState state;
+  late EditSuggestionController suggestions;
   late SupportingFiles files;
   late ChatController chat;
 
   setUp(() {
     tempDir = Directory.systemTemp.createTempSync('agent_tools_ui_test');
     state = DocumentState();
+    suggestions = EditSuggestionController(state);
     files = SupportingFiles();
   });
 
   tearDown(() {
     chat.dispose();
+    suggestions.dispose();
     files.dispose();
     state.dispose();
     tempDir.deleteSync(recursive: true);
@@ -41,7 +45,7 @@ void main() {
 
   /// An agent that edits the document through the real write tool.
   AgentResponder editingAgent(String oldText, String newText) {
-    final tools = ToolRegistry([WriteDocumentTool(state)]);
+    final tools = ToolRegistry([WriteDocumentTool(suggestions)]);
     return ({
       required List<ChatMessage> history,
       required void Function(String chunk) onChunk,
@@ -91,7 +95,8 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('agent edits appear in the editor and the chat', (tester) async {
+  testWidgets('agent edits appear inline with accept/deny controls',
+      (tester) async {
     await pumpApp(tester,
         agent: editingAgent('draft sentence', 'final sentence'));
     expect(find.textContaining('The draft sentence.', findRichText: true),
@@ -106,20 +111,58 @@ void main() {
     });
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('The final sentence.', findRichText: true),
+    // The proposal appears inline next to the struck-through original...
+    expect(
+        find.textContaining('draft sentencefinal sentence.',
+            findRichText: true),
         findsOneWidget);
-    expect(find.textContaining('The draft sentence.', findRichText: true),
-        findsNothing);
-    expect(find.text('Edited the document'), findsOneWidget);
+    // ...with accept/deny controls next to it.
+    expect(find.byKey(const ValueKey('accept-suggestion')), findsOneWidget);
+    expect(find.byKey(const ValueKey('deny-suggestion')), findsOneWidget);
+    expect(find.text('Proposed an edit'), findsOneWidget);
     expect(find.text('Done.'), findsOneWidget);
     // Unsaved agent edits mark the document dirty.
     expect(find.text('doc.txt*'), findsOneWidget);
 
-    // The edit is undoable from the toolbar.
+    // Accepting keeps the new text and drops the original.
+    await tester.tap(find.byKey(const ValueKey('accept-suggestion')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('The final sentence.', findRichText: true),
+        findsOneWidget);
+    expect(find.textContaining('draft sentence', findRichText: true),
+        findsNothing);
+    expect(find.byKey(const ValueKey('accept-suggestion')), findsNothing);
+
+    // Accepting is undoable from the toolbar: the suggestion comes back.
     await tester.tap(find.byTooltip('Undo (Ctrl/Cmd+Z)'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('draft sentencefinal sentence.',
+        findRichText: true),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey('accept-suggestion')), findsOneWidget);
+  });
+
+  testWidgets('denying a suggestion removes it and keeps the original',
+      (tester) async {
+    await pumpApp(tester,
+        agent: editingAgent('draft sentence', 'final sentence'));
+
+    await tester.enterText(find.byKey(const ValueKey('chat-input')), 'Fix');
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('chat-send')));
+      await tester.pump();
+      await chat.whenReplyDone;
+      await chat.whenIdle;
+    });
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('deny-suggestion')));
     await tester.pumpAndSettle();
     expect(find.textContaining('The draft sentence.', findRichText: true),
         findsOneWidget);
+    expect(find.textContaining('final sentence', findRichText: true),
+        findsNothing);
+    expect(find.byKey(const ValueKey('deny-suggestion')), findsNothing);
   });
 
   testWidgets('user can keep editing while the agent is responding',
@@ -128,7 +171,7 @@ void main() {
     // while the reply is in flight. Created inside runAsync below: a
     // completer from the fake-async zone would never deliver its value.
     late Completer<void> release;
-    final tools = ToolRegistry([WriteDocumentTool(state)]);
+    final tools = ToolRegistry([WriteDocumentTool(suggestions)]);
     await pumpApp(tester, agent: ({
       required List<ChatMessage> history,
       required void Function(String chunk) onChunk,
@@ -170,11 +213,20 @@ void main() {
     });
     await tester.pumpAndSettle();
 
-    // Both the user's typing and the agent's edit are present, and the
-    // user's caret moved with the text it was in.
-    expect(find.textContaining('Note: The final sentence.', findRichText: true),
+    // Both the user's typing and the agent's proposal are present, and the
+    // user's caret stayed with the text it was in.
+    expect(
+        find.textContaining('Note: The draftfinal sentence.',
+            findRichText: true),
         findsOneWidget);
     expect(state.quill.selection, const TextSelection.collapsed(offset: 6));
+
+    // Accepting the proposal applies it on top of the user's typing.
+    suggestions.accept(suggestions.suggestions.single.id);
+    await tester.pump();
+    expect(
+        find.textContaining('Note: The final sentence.', findRichText: true),
+        findsOneWidget);
   });
 
   testWidgets('attached supporting files are listed and removable',
