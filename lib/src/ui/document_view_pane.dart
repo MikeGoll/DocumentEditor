@@ -1,13 +1,18 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_quill/flutter_quill.dart';
+import 'package:document_editor/src/comments/comment_controller.dart';
+import 'package:document_editor/src/comments/document_comment.dart';
 import 'package:document_editor/src/documents/adapters/document_adapter.dart';
 import 'package:document_editor/src/documents/document_format.dart';
 import 'package:document_editor/src/documents/document_state.dart';
+import 'package:document_editor/src/ui/comment_overlay.dart';
 import 'package:document_editor/src/ui/pane_placeholder.dart';
 import 'package:document_editor/src/ui/settings/settings_screen.dart';
 import 'package:document_editor/src/ui/table_embed_builder.dart';
@@ -50,7 +55,88 @@ class DocumentViewPane extends StatefulWidget {
 }
 
 class _DocumentViewPaneState extends State<DocumentViewPane> {
-  DocumentState get _doc => DocumentScope.of(context);
+  late final DocumentState _doc = DocumentScope.of(context);
+  late final CommentController _comments =
+      CommentController(document: _doc);
+  final GlobalKey<EditorState> _editorKey = GlobalKey<EditorState>();
+  final FocusNode _editorFocus = FocusNode();
+  final ScrollController _editorScroll = ScrollController();
+
+  /// The selection the comment composer is open for, or null when closed.
+  TextSelection? _pendingComment;
+  String? _lastPath;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastPath = _doc.filePath;
+    _doc.addListener(_handleDocumentChange);
+  }
+
+  @override
+  void dispose() {
+    _doc.removeListener(_handleDocumentChange);
+    _editorFocus.dispose();
+    _editorScroll.dispose();
+    _comments.dispose();
+    super.dispose();
+  }
+
+  void _handleDocumentChange() {
+    if (_doc.filePath == _lastPath) return;
+    _lastPath = _doc.filePath;
+    // The selection the composer was anchored to no longer exists.
+    if (_pendingComment != null) {
+      setState(() => _pendingComment = null);
+    }
+  }
+
+  /// Opens the floating comment composer for the current selection.
+  ///
+  /// A no-op when no document is open, the selection is collapsed, or a
+  /// composer is already open.
+  void _beginComment() {
+    final selection = _doc.quill.selection;
+    if (!_doc.hasDocument ||
+        _pendingComment != null ||
+        selection.isCollapsed ||
+        selection.baseOffset < 0) {
+      return;
+    }
+    setState(() => _pendingComment = selection);
+  }
+
+  void _submitComment(String text) {
+    final selection = _pendingComment;
+    if (selection == null) return;
+    setState(() => _pendingComment = null);
+    unawaited(_comments.addComment(
+      start: selection.baseOffset,
+      end: selection.extentOffset,
+      text: text,
+    ));
+    _editorFocus.requestFocus();
+  }
+
+  void _cancelComment() {
+    if (_pendingComment == null) return;
+    setState(() => _pendingComment = null);
+    _editorFocus.requestFocus();
+  }
+
+  /// The caret rectangle for [offset] in editor-viewport coordinates, or
+  /// [Rect.zero] when the editor is not mounted yet.
+  Rect _rectForOffset(int offset) {
+    final editorState = _editorKey.currentState;
+    if (editorState == null) return Rect.zero;
+    final text = _doc.quill.document.toPlainText();
+    if (text.isEmpty) return Rect.zero;
+    final clamped = offset.clamp(0, text.length - 1);
+    final rect = editorState.renderEditor
+        .getLocalRectForCaret(TextPosition(offset: clamped));
+    final scroll = _editorScroll.hasClients ? _editorScroll.offset : 0.0;
+    return rect.shift(Offset(0, -scroll));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -70,9 +156,30 @@ class _DocumentViewPaneState extends State<DocumentViewPane> {
             () => doc.quill.redo(),
         const SingleActivator(LogicalKeyboardKey.keyZ, meta: true, shift: true):
             () => doc.quill.redo(),
+        // Alt (not Shift): Ctrl/Cmd+Shift+M is flutter_quill's unindent.
+        const SingleActivator(
+                LogicalKeyboardKey.keyM, control: true, alt: true):
+            _beginComment,
+        const SingleActivator(
+                LogicalKeyboardKey.keyM, meta: true, alt: true):
+            _beginComment,
       },
-      child: const Column(
-        children: [_DocumentToolbar(), Expanded(child: _DocumentBody())],
+      child: Column(
+        children: [
+          _DocumentToolbar(onAddComment: _beginComment),
+          Expanded(
+            child: _DocumentBody(
+              editorKey: _editorKey,
+              editorFocus: _editorFocus,
+              editorScroll: _editorScroll,
+              comments: _comments,
+              pendingComment: _pendingComment,
+              onSubmitComment: _submitComment,
+              onCancelComment: _cancelComment,
+              rectForOffset: _rectForOffset,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -83,7 +190,10 @@ class _DocumentViewPaneState extends State<DocumentViewPane> {
 /// Rebuilds on any document-state or editor change so button enabled/active
 /// states stay in sync (dirty flag, selection styles, undo/redo history).
 class _DocumentToolbar extends StatelessWidget {
-  const _DocumentToolbar();
+  const _DocumentToolbar({required this.onAddComment});
+
+  /// Opens the comment composer for the current selection.
+  final VoidCallback onAddComment;
 
   @override
   Widget build(BuildContext context) {
@@ -123,6 +233,14 @@ class _DocumentToolbar extends StatelessWidget {
               tooltip: 'Underline (Ctrl/Cmd+U)',
               active: _hasStyle(quill, Attribute.underline),
               onPressed: () => quill.formatSelection(Attribute.underline),
+            ),
+            const SizedBox(width: 12),
+            _ToolbarButton(
+              icon: Icons.mode_comment_outlined,
+              tooltip: 'Comment on selection (Ctrl/Cmd+Alt+M)',
+              onPressed: doc.hasDocument && !quill.selection.isCollapsed
+                  ? onAddComment
+                  : null,
             ),
             const SizedBox(width: 12),
             _ToolbarButton(
@@ -276,13 +394,48 @@ class _DocumentToolbar extends StatelessWidget {
 }
 
 /// Body of the document pane: editor when a file is open, placeholder
-/// otherwise.
-class _DocumentBody extends StatelessWidget {
-  const _DocumentBody();
+/// otherwise. Overlays comment markers and the comment composer on top of
+/// the editor.
+class _DocumentBody extends StatefulWidget {
+  const _DocumentBody({
+    required this.editorKey,
+    required this.editorFocus,
+    required this.editorScroll,
+    required this.comments,
+    this.pendingComment,
+    required this.onSubmitComment,
+    required this.onCancelComment,
+    required this.rectForOffset,
+  });
+
+  final GlobalKey<EditorState> editorKey;
+  final FocusNode editorFocus;
+  final ScrollController editorScroll;
+
+  /// Owns the comments of the open document.
+  final CommentController comments;
+
+  /// Selection the composer is open for, or null when it is closed.
+  final TextSelection? pendingComment;
+
+  final ValueChanged<String> onSubmitComment;
+  final VoidCallback onCancelComment;
+
+  /// Caret rectangle for a document offset, in editor-viewport coordinates.
+  final Rect Function(int offset) rectForOffset;
+
+  @override
+  State<_DocumentBody> createState() => _DocumentBodyState();
+}
+
+class _DocumentBodyState extends State<_DocumentBody> {
+  /// Width reserved for a marker at the end of a line.
+  static const double _markerSize = 20;
 
   @override
   Widget build(BuildContext context) {
     final doc = DocumentScope.of(context);
+    final quill = doc.quill;
 
     // Surface open/save errors as a transient snackbar.
     final error = doc.errorMessage;
@@ -296,8 +449,11 @@ class _DocumentBody extends StatelessWidget {
       });
     }
 
+    // Rebuild when the document, the editor, the comment set or the scroll
+    // position changes: markers track anchors and scroll with the content.
     return ListenableBuilder(
-      listenable: doc,
+      listenable: Listenable.merge(
+          [doc, quill, widget.comments, widget.editorScroll]),
       builder: (context, _) {
         if (!doc.hasDocument) {
           return const PanePlaceholder(
@@ -306,14 +462,87 @@ class _DocumentBody extends StatelessWidget {
             hint: 'Open a .txt, .md or .docx file to start editing.',
           );
         }
-        return QuillEditor.basic(
-          controller: doc.quill,
-          config: const QuillEditorConfig(
-            padding: EdgeInsets.fromLTRB(16, 12, 16, 16),
-            embedBuilders: [TableEmbedBuilder()],
-          ),
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final text = quill.document.toPlainText();
+            return Stack(
+              children: [
+                Positioned.fill(
+                  child: QuillEditor(
+                    controller: quill,
+                    focusNode: widget.editorFocus,
+                    scrollController: widget.editorScroll,
+                    config: QuillEditorConfig(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                      embedBuilders: const [TableEmbedBuilder()],
+                      editorKey: widget.editorKey,
+                    ),
+                  ),
+                ),
+                for (final comment in widget.comments.comments)
+                  _buildMarker(comment, text, constraints),
+                if (widget.pendingComment != null)
+                  _buildComposer(constraints),
+              ],
+            );
+          },
         );
       },
+    );
+  }
+
+  Widget _buildMarker(
+      DocumentComment comment, String text, BoxConstraints constraints) {
+    final rect = widget.rectForOffset(comment.start);
+    final left = (rect.right + 2)
+        .clamp(0.0, max(0.0, constraints.maxWidth - _markerSize - 4))
+        .toDouble();
+    final top = (rect.top - 2)
+        .clamp(0.0, max(0.0, constraints.maxHeight - _markerSize - 4))
+        .toDouble();
+    return Positioned(
+      left: left,
+      top: top,
+      child: CommentMarker(
+        comment: comment,
+        documentText: text,
+        onDelete: () => widget.comments.deleteComment(comment.id),
+      ),
+    );
+  }
+
+  Widget _buildComposer(BoxConstraints constraints) {
+    final selection = widget.pendingComment!;
+    final text = DocumentScope.of(context).quill.document.toPlainText();
+    final start = selection.baseOffset.clamp(0, text.length);
+    final end = selection.extentOffset.clamp(start, text.length);
+    final excerpt = text.substring(start, end).trim();
+
+    // Position the composer just below the selection, clamped into the
+    // viewport; flip above the selection when there is no room below.
+    final anchor = widget.rectForOffset(selection.baseOffset);
+    const composerWidth = 320.0;
+    const estimatedHeight = 170.0;
+    const gap = 6.0;
+    var left = anchor.left;
+    var top = anchor.bottom + gap;
+    if (left + composerWidth > constraints.maxWidth - 8) {
+      left = constraints.maxWidth - composerWidth - 8;
+    }
+    if (left < 8) left = 8;
+    if (top + estimatedHeight > constraints.maxHeight) {
+      top = anchor.top - estimatedHeight - gap;
+      if (top < 0) top = 0;
+    }
+
+    return Positioned(
+      left: left,
+      top: top,
+      child: CommentComposer(
+        excerpt: excerpt.isEmpty ? null : excerpt,
+        onSubmit: widget.onSubmitComment,
+        onCancel: widget.onCancelComment,
+      ),
     );
   }
 }
