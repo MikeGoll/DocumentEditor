@@ -132,6 +132,10 @@ class _DocumentViewPaneState extends State<DocumentViewPane> {
   TextSelection? _pendingComment;
   String? _lastPath;
 
+  /// Whether a post-frame reposition of the overlays is already pending
+  /// (see [_scheduleReposition]).
+  bool _repositionScheduled = false;
+
   @override
   void initState() {
     super.initState();
@@ -166,6 +170,7 @@ class _DocumentViewPaneState extends State<DocumentViewPane> {
   void _handleDocumentChange() {
     if (_doc.filePath == _lastPath) return;
     _lastPath = _doc.filePath;
+    _nextSuggestionIndex = 0;
     // The selection the composer was anchored to no longer exists.
     if (_pendingComment != null) {
       setState(() => _pendingComment = null);
@@ -213,10 +218,80 @@ class _DocumentViewPaneState extends State<DocumentViewPane> {
     final text = _doc.quill.document.toPlainText();
     if (text.isEmpty) return Rect.zero;
     final clamped = offset.clamp(0, text.length - 1);
-    final rect = editorState.renderEditor
-        .getLocalRectForCaret(TextPosition(offset: clamped));
+    final Rect rect;
+    try {
+      rect = editorState.renderEditor
+          .getLocalRectForCaret(TextPosition(offset: clamped));
+    } on AssertionError {
+      // The overlays are positioned during layout, i.e. before the editor
+      // subtree has been laid out. When the document changed in the same
+      // frame (e.g. the agent just proposed edits), the render tree still
+      // holds the previous text and the anchor offset is not in any laid
+      // out text node. Fall back to zero and reposition once the editor
+      // has caught up.
+      _scheduleReposition();
+      return Rect.zero;
+    }
     final scroll = _editorScroll.hasClients ? _editorScroll.offset : 0.0;
     return rect.shift(Offset(0, -scroll));
+  }
+
+  /// The document-space (unscrolled) top of the line containing [offset],
+  /// or null when the editor cannot answer (not mounted yet).
+  double? _contentTopForOffset(int offset) {
+    final editorState = _editorKey.currentState;
+    if (editorState == null) return null;
+    final text = _doc.quill.document.toPlainText();
+    if (text.isEmpty) return null;
+    final clamped = offset.clamp(0, text.length - 1);
+    try {
+      // The caret rect is in the editor's content coordinates, so its top
+      // is directly usable as a scroll offset.
+      return editorState.renderEditor
+          .getLocalRectForCaret(TextPosition(offset: clamped))
+          .top;
+    } on AssertionError {
+      _scheduleReposition();
+      return null;
+    }
+  }
+
+  /// Which suggestion the next "Scroll to change" tap scrolls to.
+  int _nextSuggestionIndex = 0;
+
+  /// Scrolls the editor to the next pending AI suggestion, bringing its
+  /// anchor to the top of the viewport. Each tap moves to the following
+  /// suggestion; past the last one it wraps around to the first.
+  void _scrollToNextSuggestion() {
+    if (!_editorScroll.hasClients) return;
+    final suggestions = _suggestions.suggestions;
+    if (suggestions.isEmpty) return;
+    final index = _nextSuggestionIndex % suggestions.length;
+    _nextSuggestionIndex = index + 1;
+    final suggestion = suggestions[index];
+    // The start of the struck-through original; for appends, the start of
+    // the proposed text.
+    final anchor =
+        suggestion.isAppend ? suggestion.newStart : suggestion.oldStart;
+    final top = _contentTopForOffset(anchor);
+    if (top == null) return;
+    _editorScroll.animateTo(
+      // A little breathing room above the change.
+      (top - 16).clamp(0.0, _editorScroll.position.maxScrollExtent),
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  /// Recomputes the overlay positions after the current frame, when the
+  /// editor's render tree is guaranteed to match the document.
+  void _scheduleReposition() {
+    if (_repositionScheduled) return;
+    _repositionScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _repositionScheduled = false;
+      if (mounted) setState(() {});
+    });
   }
 
   @override
@@ -255,6 +330,7 @@ class _DocumentViewPaneState extends State<DocumentViewPane> {
               editorScroll: _editorScroll,
               comments: _comments,
               suggestions: _suggestions,
+              onScrollToNextChange: _scrollToNextSuggestion,
               pendingComment: _pendingComment,
               onSubmitComment: _submitComment,
               onCancelComment: _cancelComment,
@@ -485,6 +561,7 @@ class _DocumentBody extends StatefulWidget {
     required this.editorScroll,
     required this.comments,
     required this.suggestions,
+    required this.onScrollToNextChange,
     this.pendingComment,
     required this.onSubmitComment,
     required this.onCancelComment,
@@ -500,6 +577,9 @@ class _DocumentBody extends StatefulWidget {
 
   /// Owns the pending AI edit suggestions of the open document.
   final EditSuggestionController suggestions;
+
+  /// Scrolls the editor to the next pending suggestion.
+  final VoidCallback onScrollToNextChange;
 
   /// Selection the composer is open for, or null when it is closed.
   final TextSelection? pendingComment;
@@ -555,6 +635,7 @@ class _DocumentBodyState extends State<_DocumentBody> {
               _SuggestionBanner(
                 count: widget.suggestions.suggestions.length,
                 onAcceptAll: widget.suggestions.acceptAll,
+                onScrollToNextChange: widget.onScrollToNextChange,
               ),
             Expanded(
               child: LayoutBuilder(
@@ -709,13 +790,20 @@ class _DocumentBodyState extends State<_DocumentBody> {
 /// reports how many proposals the agent made and offers a single
 /// "Accept all changes" action for sweeping edits.
 class _SuggestionBanner extends StatelessWidget {
-  const _SuggestionBanner({required this.count, required this.onAcceptAll});
+  const _SuggestionBanner({
+    required this.count,
+    required this.onAcceptAll,
+    required this.onScrollToNextChange,
+  });
 
   /// Number of pending suggestions.
   final int count;
 
   /// Accepts every pending suggestion at once.
   final VoidCallback onAcceptAll;
+
+  /// Scrolls the editor to the next pending suggestion.
+  final VoidCallback onScrollToNextChange;
 
   @override
   Widget build(BuildContext context) {
@@ -736,6 +824,23 @@ class _SuggestionBanner extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall,
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonal(
+              key: const ValueKey('scroll-to-change'),
+              onPressed: onScrollToNextChange,
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.arrow_downward, size: 16),
+                  SizedBox(width: 4),
+                  Text('Scroll to change'),
+                ],
               ),
             ),
             const SizedBox(width: 8),

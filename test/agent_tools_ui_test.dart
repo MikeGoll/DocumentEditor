@@ -13,7 +13,14 @@ import 'package:document_editor/src/tools/tool_registry.dart';
 import 'package:document_editor/src/ui/document_view_pane.dart';
 import 'package:document_editor/src/ui/main_layout.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_quill/flutter_quill.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+/// Writes [content] to [name] in [dir] and returns the file path.
+String _writeTempFile(Directory dir, String name, String content) {
+  final file = File('${dir.path}/$name')..writeAsStringSync(content);
+  return file.path;
+}
 
 /// UI tests for agent tool use: edits made through the write tool appear in
 /// the open editor, tool activity shows in the chat, and attached
@@ -214,6 +221,82 @@ void main() {
     expect(find.textContaining('sentence', findRichText: true), findsNothing);
     expect(find.byKey(const ValueKey('accept-suggestion')), findsNothing);
     expect(find.byKey(const ValueKey('accept-all-suggestions')), findsNothing);
+  });
+
+  testWidgets('accepting a suggestion keeps the scroll position',
+      (tester) async {
+    // A long document so the editor actually scrolls. Proposals are added
+    // through the controller directly; no chat round-trip is needed.
+    final longText =
+        '${List.generate(120, (i) => 'line $i').join('\n')}\n';
+    await pumpApp(tester);
+    await tester.runAsync(
+        () => state.openFile(_writeTempFile(tempDir, 'long.txt', longText)));
+    await tester.pump();
+
+    suggestions.proposeEdits(const [
+      TextEdit(oldText: 'line 110', newText: 'LINE ONE TEN'),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('accept-suggestion')), findsOneWidget);
+
+    // Scroll to the bottom, well away from the proposal at the top.
+    final scrollable = tester.state<ScrollableState>(find.descendant(
+      of: find.byType(QuillEditor),
+      matching: find.byType(Scrollable),
+    ));
+    scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+    await tester.pump();
+    expect(scrollable.position.pixels, greaterThan(0));
+
+    await tester.tap(find.byKey(const ValueKey('accept-suggestion')));
+    await tester.pumpAndSettle();
+
+    // The position stays where the user left it (at the bottom here; the
+    // exact offset shifts only because the banner disappears and the
+    // viewport grows). It must not jump back to the top.
+    expect(scrollable.position.pixels, scrollable.position.maxScrollExtent,
+        reason: 'accepting a suggestion must not move the scroll position');
+  });
+
+  testWidgets('scroll-to-change button moves through the suggestions',
+      (tester) async {
+    final longText =
+        '${List.generate(120, (i) => 'line $i').join('\n')}\n';
+    await pumpApp(tester);
+    await tester.runAsync(
+        () => state.openFile(_writeTempFile(tempDir, 'long2.txt', longText)));
+    await tester.pump();
+
+    suggestions.proposeEdits(const [
+      TextEdit(oldText: 'line 40', newText: 'FORTY'),
+      TextEdit(oldText: 'line 80', newText: 'EIGHTY'),
+    ]);
+    await tester.pumpAndSettle();
+
+    final scrollable = tester.state<ScrollableState>(find.descendant(
+      of: find.byType(QuillEditor),
+      matching: find.byType(Scrollable),
+    ));
+    scrollable.position.jumpTo(0);
+    await tester.pump();
+
+    // First tap brings the first suggestion to the top of the viewport.
+    await tester.tap(find.byKey(const ValueKey('scroll-to-change')));
+    await tester.pumpAndSettle();
+    final firstStop = scrollable.position.pixels;
+    expect(firstStop, greaterThan(0));
+
+    // Second tap moves to the next suggestion further down.
+    await tester.tap(find.byKey(const ValueKey('scroll-to-change')));
+    await tester.pumpAndSettle();
+    final secondStop = scrollable.position.pixels;
+    expect(secondStop, greaterThanOrEqualTo(firstStop));
+
+    // Past the last suggestion the taps wrap around to the first.
+    await tester.tap(find.byKey(const ValueKey('scroll-to-change')));
+    await tester.pumpAndSettle();
+    expect(scrollable.position.pixels, firstStop);
   });
 
   testWidgets('user can keep editing while the agent is responding',

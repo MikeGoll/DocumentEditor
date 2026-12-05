@@ -326,9 +326,19 @@ class EditSuggestionController extends ChangeNotifier {
   void _compose(Delta delta) {
     // Isolate the change in its own undo entry: quill merges changes that
     // arrive within a short interval of each other.
-    final history = _document.quill.document.history;
+    final quill = _document.quill;
+    final history = quill.document.history;
     history.lastRecorded = 0;
-    _document.quill.compose(delta, _document.quill.selection, ChangeSource.remote);
+    // The change is programmatic, not user input: keep the editor from
+    // grabbing focus and scrolling the caret (which usually sits at the
+    // top of the document) into view, so the reading position is preserved
+    // while suggestions are proposed, accepted or denied.
+    quill.ignoreFocusOnTextChange = true;
+    try {
+      quill.compose(delta, quill.selection, ChangeSource.remote);
+    } finally {
+      quill.ignoreFocusOnTextChange = false;
+    }
     history.lastRecorded = 0;
     _rescan(notify: true);
   }
