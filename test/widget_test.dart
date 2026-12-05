@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:document_editor/src/app.dart';
+import 'package:document_editor/src/ui/pane_splitter.dart';
 
 void main() {
   Widget buildApp() => const DocumentEditorApp();
@@ -57,6 +58,15 @@ void main() {
       await tester.pumpWidget(buildApp());
       expect(tester.takeException(), isNull,
           reason: 'layout overflow at width $width');
+
+      // Drag the chat pane to its maximum width: the document toolbar
+      // must still fit and nothing may overflow.
+      if (width >= 1024.0) {
+        await tester.drag(find.byType(PaneSplitter), const Offset(-5000, 0));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull,
+            reason: 'overflow with maximally wide chat at width $width');
+      }
     }
   });
 }

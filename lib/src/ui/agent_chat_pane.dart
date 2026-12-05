@@ -1,5 +1,8 @@
+import 'dart:math';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:document_editor/src/chat/chat_controller.dart';
 import 'package:document_editor/src/chat/chat_message.dart';
@@ -19,12 +22,17 @@ import 'package:path/path.dart' as p;
 ///
 /// When [supportingFiles] is given, a paperclip button lets the user attach
 /// files the agent may read; attached files are listed as removable chips.
+///
+/// Message text is selectable (the transcript is wrapped in a
+/// [SelectionArea]) and each bubble has a hover copy button.
 class AgentChatPane extends StatefulWidget {
   const AgentChatPane({
     super.key,
     required this.chat,
     this.supportingFiles,
     this.onClose,
+    this.onPopOut,
+    this.onDock,
   });
 
   /// Chat state for the current document.
@@ -35,6 +43,12 @@ class AgentChatPane extends StatefulWidget {
 
   /// When non-null a close button is shown (overlay mode on narrow screens).
   final VoidCallback? onClose;
+
+  /// When non-null a "pop out" button is shown in the header (docked mode).
+  final VoidCallback? onPopOut;
+
+  /// When non-null a "dock" button is shown in the header (popped-out mode).
+  final VoidCallback? onDock;
 
   @override
   State<AgentChatPane> createState() => _AgentChatPaneState();
@@ -79,6 +93,22 @@ class _AgentChatPaneState extends State<AgentChatPane> {
                 tooltip: 'Reset chat',
                 visualDensity: VisualDensity.compact,
               ),
+              if (widget.onPopOut != null)
+                IconButton(
+                  key: const ValueKey('chat-popout'),
+                  onPressed: widget.onPopOut,
+                  icon: const Icon(Icons.open_in_new),
+                  tooltip: 'Pop out chat',
+                  visualDensity: VisualDensity.compact,
+                ),
+              if (widget.onDock != null)
+                IconButton(
+                  key: const ValueKey('chat-dock'),
+                  onPressed: widget.onDock,
+                  icon: const Icon(Icons.dock),
+                  tooltip: 'Dock chat',
+                  visualDensity: VisualDensity.compact,
+                ),
               if (widget.onClose != null)
                 IconButton(
                   onPressed: widget.onClose,
@@ -96,10 +126,15 @@ class _AgentChatPaneState extends State<AgentChatPane> {
             listenable: widget.chat,
             builder: (context, _) => Column(
               children: [
+                // SelectionArea covers the transcript only: wrapping the
+                // input field too would fight with the TextField's own
+                // drag/selection gestures.
                 Expanded(
-                  child: widget.chat.messages.isEmpty
-                      ? const _ChatEmptyState()
-                      : _MessageList(messages: widget.chat.messages),
+                  child: SelectionArea(
+                    child: widget.chat.messages.isEmpty
+                        ? const _ChatEmptyState()
+                        : _MessageList(messages: widget.chat.messages),
+                  ),
                 ),
                 if (widget.chat.isResponding) const _RespondingIndicator(),
                 _ChatInputBar(
@@ -293,53 +328,127 @@ class _MessageBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     if (message.role == ChatRole.tool) return _ToolActivityRow(message: message);
     final isUser = message.role == ChatRole.user;
-    final scheme = theme.colorScheme;
 
-    return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width * 0.8,
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: isUser
-              ? scheme.primaryContainer
-              : scheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              message.text,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: isUser ? scheme.onPrimaryContainer : null,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Align(
-              alignment: Alignment.centerRight,
-              child: Text(
-                _formatTime(message.timestamp),
-                style: theme.textTheme.labelSmall
-                    ?.copyWith(color: theme.disabledColor),
-              ),
-            ),
-          ],
+    return LayoutBuilder(
+      // Bubble width is pane-relative, not window-relative: the pane can be
+      // narrow (resizable) and popped out into a small floating window.
+      builder: (context, constraints) => Align(
+        alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+        child: _BubbleShell(
+          isUser: isUser,
+          maxWidth: min(constraints.maxWidth * 0.8, 560),
+          message: message,
         ),
       ),
     );
+  }
+}
+
+/// The visible bubble: message text, timestamp, and a copy button that
+/// fades in on hover. User messages use the primary container color.
+class _BubbleShell extends StatefulWidget {
+  const _BubbleShell({
+    required this.message,
+    required this.isUser,
+    required this.maxWidth,
+  });
+
+  final ChatMessage message;
+  final bool isUser;
+
+  /// Pane-relative maximum bubble width.
+  final double maxWidth;
+
+  @override
+  State<_BubbleShell> createState() => _BubbleShellState();
+}
+
+class _BubbleShellState extends State<_BubbleShell> {
+  bool _hovering = false;
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.message.text));
   }
 
   String _formatTime(DateTime time) {
     final h = time.hour.toString().padLeft(2, '0');
     final m = time.minute.toString().padLeft(2, '0');
     return '$h:$m';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovering = true),
+      onExit: (_) => setState(() => _hovering = false),
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        constraints: BoxConstraints(maxWidth: widget.maxWidth),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: widget.isUser
+              ? scheme.primaryContainer
+              : scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Stack(
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.message.text,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color:
+                        widget.isUser ? scheme.onPrimaryContainer : null,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    _formatTime(widget.message.timestamp),
+                    style: theme.textTheme.labelSmall
+                        ?.copyWith(color: theme.disabledColor),
+                  ),
+                ),
+              ],
+            ),
+            Positioned(
+              top: 0,
+              right: 0,
+              child: IgnorePointer(
+                ignoring: !_hovering,
+                child: Opacity(
+                  opacity: _hovering ? 1 : 0,
+                  child: IconButton(
+                    key: const ValueKey('copy-message'),
+                    onPressed: _copy,
+                    icon: Icon(Icons.copy,
+                        size: 14, color: theme.colorScheme.onSurfaceVariant),
+                    tooltip: 'Copy message',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 28),
+                    style: IconButton.styleFrom(
+                      backgroundColor: scheme.surface.withValues(alpha: 0.6),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
