@@ -99,7 +99,8 @@ class AiEditSuggestion {
 /// marked with [kAiDeleteKey], the proposed text inserted after it and
 /// marked with [kAiInsertKey]. The editor renders the markers (strikethrough
 /// / highlight) via its custom style builder and offers Accept and Deny
-/// controls ([accept] / [reject]) next to each suggestion.
+/// controls ([accept] / [reject]) next to each suggestion, plus a bulk
+/// [acceptAll] for sweeping proposals.
 ///
 /// Suggestions live only in the editor: they are not saved to disk, they
 /// do not survive closing the document, and every accept/deny is its own
@@ -236,6 +237,33 @@ class EditSuggestionController extends ChangeNotifier {
     if (newText.isNotEmpty) {
       _insertMarked(delta, newText, suggestion.newFormatting);
     }
+    _compose(delta);
+  }
+
+  /// Accepts every pending suggestion in one isolated undo step: all
+  /// struck-through originals are removed and all proposals stay, without
+  /// any suggestion marker. Does nothing when there are no suggestions.
+  void acceptAll() {
+    if (_suggestions.isEmpty) return;
+    final text = _document.quill.document.toPlainText();
+    final delta = Delta();
+    var position = 0;
+    // Suggestions are scanned in document order and their marked spans
+    // never overlap, so a single walk accepts them all.
+    for (final suggestion in _suggestions) {
+      delta.retain(suggestion.oldStart - position);
+      if (!suggestion.isAppend) {
+        delta.delete(suggestion.oldEnd - suggestion.oldStart);
+        if (suggestion.newStart > suggestion.oldEnd) {
+          delta.retain(suggestion.newStart - suggestion.oldEnd);
+        }
+      }
+      final newText = text.substring(suggestion.newStart, suggestion.newEnd);
+      delta.delete(suggestion.newEnd - suggestion.newStart);
+      _insertMarked(delta, newText, suggestion.newFormatting);
+      position = suggestion.newEnd;
+    }
+    if (position < text.length) delta.retain(text.length - position);
     _compose(delta);
   }
 

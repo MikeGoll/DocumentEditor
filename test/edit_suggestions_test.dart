@@ -188,6 +188,69 @@ void main() {
     });
   });
 
+  group('acceptAll', () {
+    test('accepts every suggestion in one step', () async {
+      await open('Hello world and friends\n');
+      suggestions.proposeEdits(const [
+        TextEdit(oldText: 'world', newText: 'there'),
+        TextEdit(oldText: 'friends', newText: 'family'),
+      ]);
+      expect(suggestions.suggestions, hasLength(2));
+
+      suggestions.acceptAll();
+
+      expect(document.quill.document.toPlainText(),
+          'Hello there and family\n');
+      expect(suggestions.hasSuggestions, isFalse);
+      expect(hasMarkers(), isFalse);
+    });
+
+    test('accepts a mix of replacements and appends', () async {
+      await open('alpha beta\n');
+      suggestions.proposeEdits(const [
+        TextEdit(oldText: 'alpha', newText: 'gamma'),
+        TextEdit(oldText: '', newText: '\nExtra line'),
+      ]);
+      expect(suggestions.suggestions, hasLength(2));
+
+      suggestions.acceptAll();
+
+      expect(document.quill.document.toPlainText(),
+          'gamma beta\nExtra line\n');
+      expect(suggestions.hasSuggestions, isFalse);
+      expect(hasMarkers(), isFalse);
+    });
+
+    test('acceptAll is a single undo step', () async {
+      await open('alpha beta\n');
+      suggestions.proposeEdits(const [
+        TextEdit(oldText: 'alpha', newText: 'gamma'),
+        TextEdit(oldText: 'beta', newText: 'delta'),
+      ]);
+
+      // While pending, both variants are present.
+      expect(document.quill.document.toPlainText(),
+          'alphagamma betadelta\n');
+
+      suggestions.acceptAll();
+      expect(document.quill.document.toPlainText(),
+          'gamma delta\n');
+
+      document.quill.undo();
+
+      // Both proposals are back in one undo step, exactly as before.
+      expect(document.quill.document.toPlainText(),
+          'alphagamma betadelta\n');
+      expect(suggestions.suggestions, hasLength(2));
+    });
+
+    test('is a no-op when nothing is pending', () async {
+      await open('Hello\n');
+      suggestions.acceptAll();
+      expect(document.quill.document.toPlainText(), 'Hello\n');
+    });
+  });
+
   group('reject', () {
     test('removes the proposal and restores the original', () async {
       await open('Hello world\n');

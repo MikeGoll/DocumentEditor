@@ -549,34 +549,48 @@ class _DocumentBodyState extends State<_DocumentBody> {
             hint: 'Open a .txt, .md or .docx file to start editing.',
           );
         }
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final text = quill.document.toPlainText();
-            return Stack(
-              children: [
-                Positioned.fill(
-                  child: QuillEditor(
-                    controller: quill,
-                    focusNode: widget.editorFocus,
-                    scrollController: widget.editorScroll,
-                    config: QuillEditorConfig(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                      embedBuilders: const [TableEmbedBuilder()],
-                      editorKey: widget.editorKey,
-                      customStyleBuilder: (attribute) =>
-                          _suggestionStyle(attribute, Theme.of(context)),
-                    ),
-                  ),
-                ),
-                for (final comment in widget.comments.comments)
-                  _buildMarker(comment, text, constraints),
-                for (final suggestion in widget.suggestions.suggestions)
-                  _buildSuggestionControls(suggestion, text, constraints),
-                if (widget.pendingComment != null)
-                  _buildComposer(constraints),
-              ],
-            );
-          },
+        return Column(
+          children: [
+            if (widget.suggestions.hasSuggestions)
+              _SuggestionBanner(
+                count: widget.suggestions.suggestions.length,
+                onAcceptAll: widget.suggestions.acceptAll,
+              ),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final text = quill.document.toPlainText();
+                  return Stack(
+                    children: [
+                      Positioned.fill(
+                        child: QuillEditor(
+                          controller: quill,
+                          focusNode: widget.editorFocus,
+                          scrollController: widget.editorScroll,
+                          config: QuillEditorConfig(
+                            padding:
+                                const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                            embedBuilders: const [TableEmbedBuilder()],
+                            editorKey: widget.editorKey,
+                            customStyleBuilder: (attribute) =>
+                                _suggestionStyle(attribute,
+                                    Theme.of(context)),
+                          ),
+                        ),
+                      ),
+                      for (final comment in widget.comments.comments)
+                        _buildMarker(comment, text, constraints),
+                      for (final suggestion in widget.suggestions.suggestions)
+                        _buildSuggestionControls(
+                            suggestion, text, constraints),
+                      if (widget.pendingComment != null)
+                        _buildComposer(constraints),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
         );
       },
     );
@@ -686,6 +700,56 @@ class _DocumentBodyState extends State<_DocumentBody> {
         excerpt: excerpt.isEmpty ? null : excerpt,
         onSubmit: widget.onSubmitComment,
         onCancel: widget.onCancelComment,
+      ),
+    );
+  }
+}
+
+/// Banner shown above the editor while AI edit suggestions are pending:
+/// reports how many proposals the agent made and offers a single
+/// "Accept all changes" action for sweeping edits.
+class _SuggestionBanner extends StatelessWidget {
+  const _SuggestionBanner({required this.count, required this.onAcceptAll});
+
+  /// Number of pending suggestions.
+  final int count;
+
+  /// Accepts every pending suggestion at once.
+  final VoidCallback onAcceptAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.primaryContainer.withValues(alpha: 0.4),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: Row(
+          children: [
+            Icon(Icons.auto_awesome, size: 16, color: theme.colorScheme.primary),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                count == 1
+                    ? 'The agent proposed 1 edit.'
+                    : 'The agent proposed $count edits.',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonal(
+              key: const ValueKey('accept-all-suggestions'),
+              onPressed: onAcceptAll,
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              child: const Text('Accept all changes'),
+            ),
+          ],
+        ),
       ),
     );
   }

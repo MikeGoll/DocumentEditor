@@ -165,6 +165,57 @@ void main() {
     expect(find.byKey(const ValueKey('deny-suggestion')), findsNothing);
   });
 
+  testWidgets('accept all changes applies a sweeping proposal in one step',
+      (tester) async {
+    final tools = ToolRegistry([WriteDocumentTool(suggestions)]);
+    await pumpApp(tester, agent: ({
+      required List<ChatMessage> history,
+      required void Function(String chunk) onChunk,
+      required void Function(String error) onError,
+      required void Function(String summary) onToolActivity,
+      required bool Function() isCancelled,
+    }) async {
+      final execution = await tools.execute(const LlmToolCall(
+        id: 'w',
+        name: 'write_document',
+        arguments: {
+          'edits': [
+            {'old_text': 'draft', 'new_text': 'final'},
+            {'old_text': 'sentence', 'new_text': 'paragraph'},
+          ],
+        },
+      ));
+      onToolActivity(execution.summary);
+    });
+
+    await tester.enterText(find.byKey(const ValueKey('chat-input')), 'Fix');
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('chat-send')));
+      await tester.pump();
+      await chat.whenReplyDone;
+      await chat.whenIdle;
+    });
+    await tester.pumpAndSettle();
+
+    // Both proposals are pending, each with its own controls, and the
+    // banner offers a single accept-all action.
+    expect(find.byKey(const ValueKey('accept-suggestion')), findsNWidgets(2));
+    expect(
+        find.byKey(const ValueKey('accept-all-suggestions')), findsOneWidget);
+    expect(find.text('The agent proposed 2 edits.'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('accept-all-suggestions')));
+    await tester.pumpAndSettle();
+
+    // Every proposal is applied, no controls or banner remain.
+    expect(find.textContaining('The final paragraph.', findRichText: true),
+        findsOneWidget);
+    expect(find.textContaining('draft', findRichText: true), findsNothing);
+    expect(find.textContaining('sentence', findRichText: true), findsNothing);
+    expect(find.byKey(const ValueKey('accept-suggestion')), findsNothing);
+    expect(find.byKey(const ValueKey('accept-all-suggestions')), findsNothing);
+  });
+
   testWidgets('user can keep editing while the agent is responding',
       (tester) async {
     // The agent waits for [release] before writing, so the user can type
