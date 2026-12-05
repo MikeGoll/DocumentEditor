@@ -20,6 +20,22 @@ import 'package:document_editor/src/ui/settings/settings_screen.dart';
 import 'package:document_editor/src/ui/table_embed_builder.dart';
 import 'package:path/path.dart' as p;
 
+/// Zoom levels (as multipliers of the editor's default text size) that the
+/// document pane supports, from smallest to largest.
+const List<double> kDocumentZoomLevels = <double>[
+  0.25,
+  0.5,
+  0.75,
+  0.8,
+  0.9,
+  1.0,
+  1.25,
+  1.5,
+];
+
+/// Formats [zoom] the way the toolbar shows it, e.g. `100%`.
+String zoomLabel(double zoom) => '${(zoom * 100).round()}%';
+
 /// Exposes the [DocumentState] to the widget subtree.
 ///
 /// Deliberately a plain [InheritedWidget] (not an [InheritedNotifier]) so
@@ -131,6 +147,24 @@ class _DocumentViewPaneState extends State<DocumentViewPane> {
   /// The selection the comment composer is open for, or null when closed.
   TextSelection? _pendingComment;
   String? _lastPath;
+
+  /// Current zoom multiplier applied to the editor's text size.
+  double _zoom = 1.0;
+
+  int get _zoomIndex => kDocumentZoomLevels.indexOf(_zoom);
+
+  void _setZoom(double zoom) {
+    if (zoom == _zoom || !kDocumentZoomLevels.contains(zoom)) return;
+    setState(() => _zoom = zoom);
+  }
+
+  /// Steps the zoom one level in [direction] (-1 out, +1 in), clamped to
+  /// the supported range.
+  void _stepZoom(int direction) {
+    final index =
+        (_zoomIndex + direction).clamp(0, kDocumentZoomLevels.length - 1);
+    _setZoom(kDocumentZoomLevels[index]);
+  }
 
   /// Whether a post-frame reposition of the overlays is already pending
   /// (see [_scheduleReposition]).
@@ -319,12 +353,28 @@ class _DocumentViewPaneState extends State<DocumentViewPane> {
         const SingleActivator(
                 LogicalKeyboardKey.keyM, meta: true, alt: true):
             _beginComment,
+        // Zoom shortcuts; the editor does not bind these itself. Note there
+        // is deliberately no Ctrl/Cmd+0 reset: flutter_quill binds that
+        // combination to the "normal text" header style and consumes it.
+        const SingleActivator(LogicalKeyboardKey.minus, control: true):
+            () => _stepZoom(-1),
+        const SingleActivator(LogicalKeyboardKey.minus, meta: true):
+            () => _stepZoom(-1),
+        const SingleActivator(LogicalKeyboardKey.equal, control: true):
+            () => _stepZoom(1),
+        const SingleActivator(LogicalKeyboardKey.equal, meta: true):
+            () => _stepZoom(1),
       },
       child: Column(
         children: [
-          _DocumentToolbar(onAddComment: _beginComment),
+          _DocumentToolbar(
+            onAddComment: _beginComment,
+            zoom: _zoom,
+            onZoomChanged: _setZoom,
+          ),
           Expanded(
             child: _DocumentBody(
+              zoom: _zoom,
               editorKey: _editorKey,
               editorFocus: _editorFocus,
               editorScroll: _editorScroll,
@@ -348,10 +398,20 @@ class _DocumentViewPaneState extends State<DocumentViewPane> {
 /// Rebuilds on any document-state or editor change so button enabled/active
 /// states stay in sync (dirty flag, selection styles, undo/redo history).
 class _DocumentToolbar extends StatelessWidget {
-  const _DocumentToolbar({required this.onAddComment});
+  const _DocumentToolbar({
+    required this.onAddComment,
+    required this.zoom,
+    required this.onZoomChanged,
+  });
 
   /// Opens the comment composer for the current selection.
   final VoidCallback onAddComment;
+
+  /// Current zoom multiplier applied to the editor's text size.
+  final double zoom;
+
+  /// Applies a supported zoom level from [kDocumentZoomLevels].
+  final ValueChanged<double> onZoomChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -411,6 +471,11 @@ class _DocumentToolbar extends StatelessWidget {
               tooltip: 'Redo (Ctrl/Cmd+Shift+Z)',
               onPressed: quill.hasRedo ? quill.redo : null,
             ),
+            const SizedBox(width: 12),
+            // A single compact control (rather than zoom in/out buttons
+            // plus a label) to keep the toolbar narrow enough for the
+            // minimum document pane width.
+            _ZoomMenu(zoom: zoom, onZoomChanged: onZoomChanged),
             const Spacer(),
             // Flexible (not Expanded) so short titles keep their intrinsic
             // width while long ones are constrained and elide instead of
@@ -551,11 +616,61 @@ class _DocumentToolbar extends StatelessWidget {
   }
 }
 
+/// Compact toolbar control showing the current zoom percentage; tapping it
+/// opens a menu of the supported levels from [kDocumentZoomLevels].
+class _ZoomMenu extends StatelessWidget {
+  const _ZoomMenu({required this.zoom, required this.onZoomChanged});
+
+  final double zoom;
+  final ValueChanged<double> onZoomChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Tooltip(
+      message: 'Zoom (Ctrl/Cmd+= in, Ctrl/Cmd+- out)',
+      // PopupMenuButton's InkWell needs a Material ancestor; the pane is
+      // not always mounted under a Scaffold (isolated widget tests).
+      child: Material(
+        type: MaterialType.transparency,
+        child: PopupMenuButton<double>(
+          // Recreated when the zoom changes so the menu reflects the
+          // current level (initialValue is only read on first build).
+          key: ValueKey('zoom-menu-$zoom'),
+          initialValue: zoom,
+          onSelected: onZoomChanged,
+          itemBuilder: (context) => [
+            for (final level in kDocumentZoomLevels)
+              PopupMenuItem<double>(
+                value: level,
+                child: Text(zoomLabel(level)),
+              ),
+          ],
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  zoomLabel(zoom),
+                  style: theme.textTheme.bodyMedium,
+                ),
+                const Icon(Icons.arrow_drop_down, size: 18),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Body of the document pane: editor when a file is open, placeholder
 /// otherwise. Overlays comment markers and the comment composer on top of
 /// the editor.
 class _DocumentBody extends StatefulWidget {
   const _DocumentBody({
+    required this.zoom,
     required this.editorKey,
     required this.editorFocus,
     required this.editorScroll,
@@ -567,6 +682,10 @@ class _DocumentBody extends StatefulWidget {
     required this.onCancelComment,
     required this.rectForOffset,
   });
+
+  /// Zoom multiplier applied to the editor's text size (see
+  /// [kDocumentZoomLevels]).
+  final double zoom;
 
   final GlobalKey<EditorState> editorKey;
   final FocusNode editorFocus;
@@ -644,18 +763,27 @@ class _DocumentBodyState extends State<_DocumentBody> {
                   return Stack(
                     children: [
                       Positioned.fill(
-                        child: QuillEditor(
-                          controller: quill,
-                          focusNode: widget.editorFocus,
-                          scrollController: widget.editorScroll,
-                          config: QuillEditorConfig(
-                            padding:
-                                const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                            embedBuilders: const [TableEmbedBuilder()],
-                            editorKey: widget.editorKey,
-                            customStyleBuilder: (attribute) =>
-                                _suggestionStyle(attribute,
-                                    Theme.of(context)),
+                        // flutter_quill renders through MediaQuery's text
+                        // scaler, so overriding it scales the document
+                        // text (and its layout, caret and hit testing)
+                        // without transforming the widget tree.
+                        child: MediaQuery(
+                          data: MediaQuery.of(context).copyWith(
+                            textScaler: TextScaler.linear(widget.zoom),
+                          ),
+                          child: QuillEditor(
+                            controller: quill,
+                            focusNode: widget.editorFocus,
+                            scrollController: widget.editorScroll,
+                            config: QuillEditorConfig(
+                              padding:
+                                  const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                              embedBuilders: const [TableEmbedBuilder()],
+                              editorKey: widget.editorKey,
+                              customStyleBuilder: (attribute) =>
+                                  _suggestionStyle(attribute,
+                                      Theme.of(context)),
+                            ),
                           ),
                         ),
                       ),

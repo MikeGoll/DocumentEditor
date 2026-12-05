@@ -9,9 +9,10 @@ const double kChatPaneDefaultWidth = 360;
 /// Minimum width of the chat pane; below this the pane is unusable.
 const double kChatPaneMinWidth = 280;
 
-/// Minimum width of the document pane. The document toolbar needs roughly
-/// 440-480px before it overflows, so this clamp protects it.
-const double kDocumentPaneMinWidth = 480;
+/// Minimum width of the document pane. The document toolbar (including the
+/// zoom controls) needs roughly 520-560px before it overflows, so this
+/// clamp protects it.
+const double kDocumentPaneMinWidth = 560;
 
 /// Hit area of the splitter between the two panes. The 1px divider visual
 /// is drawn centred inside this width.

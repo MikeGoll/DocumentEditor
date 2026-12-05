@@ -10,15 +10,17 @@ void main() {
 
     test('returns the requested width when within range', () {
       const window = Size(1400, 900);
-      // max = 1400 - 480 - 8 = 912
+      // max = 1400 - kDocumentPaneMinWidth - kPaneSplitterWidth
+      const maxWidth = 1400 - kDocumentPaneMinWidth - kPaneSplitterWidth;
       expect(controller.clampChatPaneWidth(400, window), 400);
-      expect(controller.clampChatPaneWidth(912, window), 912);
+      expect(controller.clampChatPaneWidth(maxWidth, window), maxWidth);
     });
 
     test('clamps to the window-derived maximum at 1024px', () {
       const window = Size(1024, 800);
-      // max = 1024 - 480 - 8 = 536
-      expect(controller.clampChatPaneWidth(900, window), 536);
+      // max = 1024 - kDocumentPaneMinWidth - kPaneSplitterWidth
+      const maxWidth = 1024 - kDocumentPaneMinWidth - kPaneSplitterWidth;
+      expect(controller.clampChatPaneWidth(900, window), maxWidth);
     });
 
     test('returns the minimum at tiny window sizes', () {
@@ -145,12 +147,14 @@ void main() {
   group('clampAndApply', () {
     test('re-clamps the pane width after the window shrinks', () {
       final controller = ChatLayoutController();
-      controller.setChatPaneWidth(900, const Size(1400, 900));
-      expect(controller.chatPaneWidth, 900);
+      controller.setChatPaneWidth(700, const Size(1400, 900));
+      expect(controller.chatPaneWidth, 700);
 
       controller.clampAndApply(const Size(1100, 900));
-      // max = 1100 - 480 - 8 = 612
-      expect(controller.chatPaneWidth, 612);
+      // max = 1100 - kDocumentPaneMinWidth - kPaneSplitterWidth
+      expect(
+          controller.chatPaneWidth,
+          1100 - kDocumentPaneMinWidth - kPaneSplitterWidth);
     });
 
     test('re-clamps the floating rect after the window shrinks', () {
