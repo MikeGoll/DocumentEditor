@@ -113,9 +113,8 @@ class AgentService {
           final systemPrompt = buildAgentSystemPrompt(
             config: agentConfig,
             documentName: _document.fileName,
-            documentContent: _document.hasDocument
-                ? _document.quill.document.toPlainText()
-                : null,
+            documentContent:
+                _document.hasDocument ? _document.agentText : null,
             comments: _commentsProvider?.call() ?? const [],
             tools: tools,
             supportingFiles: _supportingFiles?.displayNames ?? const [],

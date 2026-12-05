@@ -4,6 +4,7 @@ import 'package:flutter_quill/quill_delta.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import '../document_format.dart';
+import '../markdown_tables.dart';
 import '../table.dart';
 import 'delta_lines.dart';
 import 'document_adapter.dart';
@@ -268,39 +269,9 @@ class MarkdownAdapter implements DocumentAdapter {
         }
       case 'table':
         // GFM tables parse to table > thead/tbody > tr > th/td.
-        final rows = <List<Delta>>[];
-        void collectRows(md.Element el) {
-          for (final child in el.children ?? const <md.Node>[]) {
-            if (child is! md.Element) continue;
-            if (child.tag == 'tr') {
-              final cells = <Delta>[];
-              for (final cellEl in child.children ?? const <md.Node>[]) {
-                if (cellEl is! md.Element) continue;
-                if (cellEl.tag != 'td' && cellEl.tag != 'th') continue;
-                final isHeader = cellEl.tag == 'th';
-                final runs = _inlineToRuns(cellEl.children ?? const []);
-                final cell = Delta();
-                for (final run in runs) {
-                  final attrs = isHeader
-                      ? {'bold': true, ...run.attributes}
-                      : run.attributes;
-                  cell.insert(
-                    run.text,
-                    attrs.isEmpty ? null : attrs,
-                  );
-                }
-                cells.add(cell);
-              }
-              if (cells.isNotEmpty) rows.add(cells);
-            } else {
-              collectRows(child);
-            }
-          }
-        }
-
-        collectRows(node);
-        if (rows.isNotEmpty) {
-          lines.add(DeltaLine(const [], const {}, TableData(rows)));
+        final table = tableDataFromElement(node);
+        if (table != null) {
+          lines.add(DeltaLine(const [], const {}, table));
         }
       case 'hr':
         // No Quill equivalent; skip.
@@ -335,72 +306,9 @@ class MarkdownAdapter implements DocumentAdapter {
   /// Converts an inline node list into styled runs, tracking the HTML `<u>`
   /// markers that represent underline.
   List<StyledText> _inlineToRuns(List<md.Node> nodes) {
-    final segments = <(String, Map<String, dynamic>)>[];
-    void collect(List<md.Node> children, Map<String, dynamic> attrs) {
-      for (final node in children) {
-        if (node is md.Text) {
-          segments.add((node.text, attrs));
-        } else if (node is md.Element && node.children != null) {
-          final childAttrs = Map<String, dynamic>.from(attrs);
-          switch (node.tag) {
-            case 'strong':
-              childAttrs['bold'] = true;
-            case 'em':
-              childAttrs['italic'] = true;
-            case 'del':
-              childAttrs['strike'] = true;
-          }
-          collect(node.children!, childAttrs);
-        }
-      }
-    }
-
-    collect(nodes, const {});
-
-    // Resolve `<u>` / `</u>` markers (passed through verbatim by the
-    // Markdown parser) into underline attributes.
-    final runs = <StyledText>[];
-    var underline = false;
-    void addRun(String text, Map<String, dynamic> attrs) {
-      if (text.isEmpty) return;
-      final merged = underline ? {...attrs, 'underline': true} : attrs;
-      if (runs.isNotEmpty && _sameAttrs(runs.last.attributes, merged)) {
-        runs.last = StyledText(runs.last.text + text, merged);
-      } else {
-        runs.add(StyledText(text, merged));
-      }
-    }
-
-    for (final (text, attrs) in segments) {
-      var rest = text;
-      while (true) {
-        final open = rest.indexOf('<u>');
-        final close = rest.indexOf('</u>');
-        if (close != -1 && (open == -1 || close < open)) {
-          addRun(rest.substring(0, close), attrs);
-          rest = rest.substring(close + 4);
-          underline = false;
-          continue;
-        }
-        if (open != -1) {
-          addRun(rest.substring(0, open), attrs);
-          rest = rest.substring(open + 3);
-          underline = true;
-          continue;
-        }
-        break;
-      }
-      addRun(rest, attrs);
-    }
-    return runs;
-  }
-
-  static bool _sameAttrs(Map<String, dynamic> a, Map<String, dynamic> b) {
-    if (a.length != b.length) return false;
-    for (final key in a.keys) {
-      if (a[key] != b[key]) return false;
-    }
-    return true;
+    return [
+      for (final (text, attrs) in inlineRuns(nodes)) StyledText(text, attrs),
+    ];
   }
 
   /// Splits runs on soft line breaks and appends one [DeltaLine] per line.

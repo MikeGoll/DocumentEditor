@@ -22,9 +22,10 @@ class ReadDocumentTool extends AgentTool {
         description:
             'Returns the current plain-text content of the open document. '
             'The user may edit the document while you work, so call this '
-            'again before editing if your copy may be stale. The character '
-            '￼ marks an embedded object (such as a table) that cannot be '
-            'edited. Long documents are returned in pages.',
+            'again before editing if your copy may be stale. Tables are '
+            'shown as Markdown-style pipe-separated rows; embedded objects '
+            'cannot be edited as text, so edits must not overlap them. '
+            'Long documents are returned in pages.',
         parameters: {
           'type': 'object',
           'properties': {
@@ -44,7 +45,7 @@ class ReadDocumentTool extends AgentTool {
           summary: 'Tried to read the document, but none is open');
     }
     final offset = optionalInt(arguments, 'offset') ?? 0;
-    final text = _document.quill.document.toPlainText();
+    final text = _document.agentText;
     return ToolOutcome(
       content: pageText(text, offset: offset, maxChars: maxChars),
       summary: 'Read the document',
@@ -78,8 +79,10 @@ class WriteDocumentTool extends AgentTool {
             'which suggestions to keep; nothing is saved to disk. All '
             'proposals in one call are inserted together; if any edit cannot '
             'be located, none are proposed. Text is inserted as plain text '
-            'and keeps the formatting of the text it replaces; Markdown or '
-            'other markup is not interpreted.',
+            'and keeps the formatting of the text it replaces; inline '
+            'Markdown is not interpreted, except that GitHub-flavored '
+            'Markdown tables in new_text are inserted as real tables in '
+            'Markdown documents.',
         parameters: {
           'type': 'object',
           'properties': {

@@ -3,7 +3,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_quill/flutter_quill.dart';
 import 'package:flutter_quill/quill_delta.dart';
 
+import 'document_format.dart';
 import 'document_state.dart';
+import 'document_text.dart';
+import 'markdown_tables.dart';
+import 'table.dart';
 
 /// Marks a span of inserted text as an AI suggestion to be *deleted*
 /// (the struck-through original of a replacement).
@@ -140,18 +144,33 @@ class EditSuggestionController extends ChangeNotifier {
       throw const DocumentEditException('No document is open.');
     }
     final document = _document.quill.document;
-    final text = document.toPlainText();
+    // Edits are matched against the agent view of the document (tables
+    // flattened to pipe-separated rows instead of ￼ placeholders) and
+    // applied at the mapped document offsets.
+    final docText = buildDocumentText(document);
+    final text = docText.text;
     final ops = document.toDelta().toList();
 
     // Locate every edit in the document as it is now (same rules and
     // error messages as DocumentState.applyTextEdits).
-    final ranges = <({int order, int start, int end, String insert})>[];
+    final ranges =
+        <({int order, int start, int end, String insert})>[];
     for (final (order, edit) in edits.indexed) {
+      if (edit.oldText.contains(kObjectReplacement) ||
+          edit.newText.contains(kObjectReplacement)) {
+        throw const DocumentEditException(
+          'An edit includes the "$kObjectReplacement" placeholder, which '
+          'marks an embedded object such as a table. Embedded objects cannot '
+          'be edited as text; read the document again and edit the text '
+          'around the embedded object instead.',
+        );
+      }
       if (edit.oldText.isEmpty) {
         if (edit.newText.isEmpty) continue;
         // Append before the document's mandatory trailing newline.
         final at = text.length - 1;
-        ranges.add((order: order, start: at, end: at, insert: edit.newText));
+        ranges.add(
+            (order: order, start: docText.docOffset(at), end: docText.docOffset(at), insert: edit.newText));
         continue;
       }
       final start = text.indexOf(edit.oldText);
@@ -171,8 +190,21 @@ class EditSuggestionController extends ChangeNotifier {
       var insert = edit.newText;
       // Quill documents must keep their final newline.
       if (end == text.length && !insert.endsWith('\n')) insert = '$insert\n';
-      if (text.substring(start, end) == insert) continue;
-      ranges.add((order: order, start: start, end: end, insert: insert));
+      if (edit.oldText == insert) continue;
+      // Map the matched range into document coordinates and reject ranges
+      // that would delete or overwrite an embedded object (such as a table).
+      final docStart = docText.docOffset(start);
+      final docEnd = docText.docOffset(end);
+      if (docText.coversTable(start, end) ||
+          docText.coversEmbed(docStart, docEnd)) {
+        throw DocumentEditException(
+          'The edit covers an embedded object (such as a table), which '
+          'cannot be edited as text: "${_preview(edit.oldText)}". Choose '
+          'text that stops before or after the embedded object.',
+        );
+      }
+      ranges.add(
+          (order: order, start: docStart, end: docEnd, insert: insert));
     }
     ranges.sort((a, b) =>
         a.start != b.start ? a.start.compareTo(b.start) : a.order.compareTo(b.order));
@@ -234,9 +266,7 @@ class EditSuggestionController extends ChangeNotifier {
       delta.retain(suggestion.newStart);
     }
     delta.delete(suggestion.newEnd - suggestion.newStart);
-    if (newText.isNotEmpty) {
-      _insertMarked(delta, newText, suggestion.newFormatting);
-    }
+    _insertAccepted(delta, newText, suggestion.newFormatting);
     _compose(delta);
   }
 
@@ -260,7 +290,7 @@ class EditSuggestionController extends ChangeNotifier {
       }
       final newText = text.substring(suggestion.newStart, suggestion.newEnd);
       delta.delete(suggestion.newEnd - suggestion.newStart);
-      _insertMarked(delta, newText, suggestion.newFormatting);
+      _insertAccepted(delta, newText, suggestion.newFormatting);
       position = suggestion.newEnd;
     }
     if (position < text.length) delta.retain(text.length - position);
@@ -474,6 +504,41 @@ class EditSuggestionController extends ChangeNotifier {
       ..remove(markerKey)
       ..remove(kAiIdKey);
     return formatting.isEmpty ? null : formatting;
+  }
+
+  /// Inserts accepted suggestion text into [delta].
+  ///
+  /// In Markdown documents, GitHub-flavored Markdown tables inside the
+  /// accepted text are converted to real table block embeds, so an agent
+  /// that proposes a table has it rendered as a table once accepted.
+  void _insertAccepted(
+      Delta delta, String text, Map<String, dynamic>? formatting) {
+    if (text.isEmpty) return;
+    if (_document.format != DocumentFormat.markdown) {
+      _insertMarked(delta, text, formatting);
+      return;
+    }
+    // Track the last inserted character so a table always starts (and ends)
+    // on its own line; a block embed sharing a line with text would not
+    // render as a block.
+    var lastChar = '';
+    for (final segment in splitGfmTables(text)) {
+      switch (segment) {
+        case TextSegment(text: final segText):
+          _insertMarked(delta, segText, formatting);
+          if (segText.isNotEmpty) lastChar = segText[segText.length - 1];
+        case TableSegment(table: final segTable):
+          if (lastChar.isNotEmpty && lastChar != '\n') {
+            delta.insert('\n',
+                formatting == null || formatting.isEmpty
+                    ? null
+                    : Map<String, dynamic>.of(formatting));
+          }
+          delta.insert(BlockEmbed.custom(TableEmbed(segTable)).toJson());
+          delta.insert('\n');
+          lastChar = '\n';
+      }
+    }
   }
 
   /// Inserts [text] as one operation, carrying [attributes] (when non-null)

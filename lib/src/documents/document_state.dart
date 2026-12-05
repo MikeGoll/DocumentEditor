@@ -9,6 +9,9 @@ import 'package:path/path.dart' as p;
 import 'adapters/document_adapter.dart';
 import 'document_edit.dart';
 import 'document_format.dart';
+import 'document_text.dart';
+import 'markdown_tables.dart';
+import 'table.dart';
 
 export 'document_edit.dart';
 
@@ -32,6 +35,15 @@ class DocumentState extends ChangeNotifier {
 
   /// Editor controller bound to the current document.
   QuillController get quill => _quill;
+
+  /// The document as text for the agent and its tools.
+  ///
+  /// Unlike [QuillController.document]'s own plain text, table block embeds
+  /// are flattened to pipe-separated rows instead of `\uFFFC` placeholders,
+  /// so the agent can read table content. Offsets in this text do not
+  /// match the document's plain-text offsets; use [buildDocumentText] when
+  /// mapping edits back (see [applyTextEdits]).
+  String get agentText => buildDocumentText(_quill.document).text;
 
   /// Absolute path of the open file, or null when no document is open.
   String? get filePath => _filePath;
@@ -196,15 +208,34 @@ class DocumentState extends ChangeNotifier {
       throw const DocumentEditException('No document is open.');
     }
     final document = _quill.document;
-    final text = document.toPlainText();
+    // Edits are matched against the agent view of the document (tables
+    // flattened to pipe-separated rows instead of ￼ placeholders) and
+    // applied at the mapped document offsets.
+    final docText = buildDocumentText(document);
+    final text = docText.text;
     final ops = document.toDelta().toList();
 
-    final ranges = <({int order, int start, int end, String insert})>[];
+    final ranges =
+        <({int order, int start, int end, String insert})>[];
     for (final (order, edit) in edits.indexed) {
+      if (edit.oldText.contains(kObjectReplacement) ||
+          edit.newText.contains(kObjectReplacement)) {
+        throw const DocumentEditException(
+          'An edit includes the "$kObjectReplacement" placeholder, which '
+          'marks an embedded object such as a table. Embedded objects cannot '
+          'be edited as text; read the document again and edit the text '
+          'around the embedded object instead.',
+        );
+      }
       if (edit.oldText.isEmpty) {
         // Append before the document's mandatory trailing newline.
         final at = text.length - 1;
-        ranges.add((order: order, start: at, end: at, insert: edit.newText));
+        ranges.add((
+          order: order,
+          start: docText.docOffset(at),
+          end: docText.docOffset(at),
+          insert: edit.newText,
+        ));
         continue;
       }
       final start = text.indexOf(edit.oldText);
@@ -224,7 +255,19 @@ class DocumentState extends ChangeNotifier {
       var insert = edit.newText;
       // Quill documents must keep their final newline.
       if (end == text.length && !insert.endsWith('\n')) insert = '$insert\n';
-      ranges.add((order: order, start: start, end: end, insert: insert));
+      if (edit.oldText == insert) continue;
+      final docStart = docText.docOffset(start);
+      final docEnd = docText.docOffset(end);
+      if (docText.coversTable(start, end) ||
+          docText.coversEmbed(docStart, docEnd)) {
+        throw DocumentEditException(
+          'The edit covers an embedded object (such as a table), which '
+          'cannot be edited as text: "${_preview(edit.oldText)}". Choose '
+          'text that stops before or after the embedded object.',
+        );
+      }
+      ranges.add(
+          (order: order, start: docStart, end: docEnd, insert: insert));
     }
     ranges.sort((a, b) =>
         a.start != b.start ? a.start.compareTo(b.start) : a.order.compareTo(b.order));
@@ -236,11 +279,11 @@ class DocumentState extends ChangeNotifier {
       }
     }
 
+    final convertTables = _format == DocumentFormat.markdown;
     final delta = Delta();
     var cursor = 0;
     var applied = 0;
     for (final range in ranges) {
-      if (text.substring(range.start, range.end) == range.insert) continue;
       applied++;
       if (range.start > cursor) delta.retain(range.start - cursor);
       if (range.end > range.start) delta.delete(range.end - range.start);
@@ -248,10 +291,28 @@ class DocumentState extends ChangeNotifier {
           ? inlineAttributesAt(ops, range.start)
           : (range.start > 0 ? inlineAttributesAt(ops, range.start - 1) : null);
       // Newlines carry block attributes in Quill; insert them unstyled.
-      final pieces = range.insert.split('\n');
-      for (final (i, piece) in pieces.indexed) {
-        if (piece.isNotEmpty) delta.insert(piece, attributes);
-        if (i < pieces.length - 1) delta.insert('\n');
+      final segments = convertTables
+          ? splitGfmTables(range.insert)
+          : [TextSegment(range.insert)];
+      var lastChar = '';
+      for (final segment in segments) {
+        switch (segment) {
+          case TextSegment(text: final segText):
+            final pieces = segText.split('\n');
+            for (final (i, piece) in pieces.indexed) {
+              if (piece.isNotEmpty) delta.insert(piece, attributes);
+              if (i < pieces.length - 1) delta.insert('\n');
+            }
+            if (segText.isNotEmpty) {
+              lastChar = segText[segText.length - 1];
+            }
+          case TableSegment(table: final segTable):
+            // A block embed must own its line to render as a block.
+            if (lastChar.isNotEmpty && lastChar != '\n') delta.insert('\n');
+            delta.insert(BlockEmbed.custom(TableEmbed(segTable)).toJson());
+            delta.insert('\n');
+            lastChar = '\n';
+        }
       }
       cursor = range.end;
     }
